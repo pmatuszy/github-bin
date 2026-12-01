@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.105600 - exiftool bar: (N/M this batch, A/B overall) for files that still need a decision
 # v. 20261121.124500 - decide menu: [z] change batch size (extends or shortens the current decide round)
 # v. 20261121.102400 - empty Make/Model/Comment show as (empty); [a] on empty file = apply this + later empties (still ask when tags exist)
 # v. 20261120.080900 - ask at startup whether to include subfolders (-r still includes them without asking)
@@ -21,6 +22,7 @@
 # v. 20261115.091000 - Contour profile is Contour+2 only (drop ROAM/GPS generics)
 # v. 20261115.090000 - initial: set Make/Model/Comment camera profiles (Contour, GoPro, 70mai, custom)
 #
+# 2026.12.01 - v. 0.1.17 - exiftool progress shows this batch's write (28/50 this batch) and that file's place among every file that still needed a decision (78/1312 overall)
 # 2026.11.16 - v. 0.1.16 - Processing and apply banners show absolute Directory, then the file
 #   name (easier to see which folder the batch is working in).
 # 2026.11.16 - v. 0.1.15 - Camera profile and per-file decide menus use shared script_arrow_menu;
@@ -480,6 +482,25 @@ scm_progress_end() {
   fi
 }
 
+# "(28/50 this batch, 78/1312 overall)". Batch is this write queue. Overall is
+# this file's place among files that still needed a decision.
+scm_exif_progress_counts() {
+  local batch="" overall=""
+  if [[ -n "${SCM_APPLY_INDEX:-}" && -n "${SCM_APPLY_TOTAL:-}" ]]; then
+    batch="${SCM_APPLY_INDEX}/${SCM_APPLY_TOTAL} this batch"
+  fi
+  if [[ "${SCM_APPLY_OVERALL_POS:-}" =~ ^[0-9]+$ && "${SCM_APPLY_OVERALL_TOTAL:-}" =~ ^[0-9]+$ ]] && (( SCM_APPLY_OVERALL_TOTAL > 0 )); then
+    overall="${SCM_APPLY_OVERALL_POS}/${SCM_APPLY_OVERALL_TOTAL} overall"
+  fi
+  if [[ -n "$batch" && -n "$overall" ]]; then
+    printf ' (%s, %s)' "$batch" "$overall"
+  elif [[ -n "$batch" ]]; then
+    printf ' (%s)' "$batch"
+  elif [[ -n "$overall" ]]; then
+    printf ' (%s)' "$overall"
+  fi
+}
+
 # Run exiftool with a rewriting % bar from growing *_exiftool_tmp (when tty + large enough).
 scm_run_exiftool_progress() {
   local dest="$1" phase="$2"
@@ -520,10 +541,7 @@ scm_run_exiftool_progress() {
     fi
     bar="$(scm_make_bar "$pct" "$bar_w")"
     base="${dest##*/}"
-    idx=""
-    if [[ -n "${SCM_APPLY_INDEX:-}" && -n "${SCM_APPLY_TOTAL:-}" ]]; then
-      idx=" (${SCM_APPLY_INDEX}/${SCM_APPLY_TOTAL})"
-    fi
+    idx="$(scm_exif_progress_counts)"
     printf -v msg '%s %s  %3d%% [%s]  %s / %s%s' \
       "$(scm_ts)" "$phase" "$pct" "$bar" \
       "$(scm_format_bytes_short "$cur")" "$(scm_format_bytes_short "$expected")" "$idx"
@@ -549,10 +567,7 @@ scm_run_exiftool_progress() {
   SCM_EXIFTOOL_PID=""
   if (( rc == 0 && expected > 0 )); then
     bar="$(scm_make_bar 100 "$bar_w")"
-    idx=""
-    if [[ -n "${SCM_APPLY_INDEX:-}" && -n "${SCM_APPLY_TOTAL:-}" ]]; then
-      idx=" (${SCM_APPLY_INDEX}/${SCM_APPLY_TOTAL})"
-    fi
+    idx="$(scm_exif_progress_counts)"
     printf -v msg '%s %s  %3d%% [%s]  %s / %s%s  %s' \
       "$(scm_ts)" "$phase" 100 "$bar" \
       "$(scm_format_bytes_short "$expected")" "$(scm_format_bytes_short "$expected")" \
@@ -631,6 +646,7 @@ scm_queue_write() {
   PLAN_MODEL+=("$3")
   PLAN_COMMENT+=("$4")
   PLAN_HOW+=("$5")
+  PLAN_OVERALL+=("${SCM_Q_OVERALL_POS:-}")
 }
 
 scm_clear_plans() {
@@ -639,6 +655,7 @@ scm_clear_plans() {
   PLAN_MODEL=()
   PLAN_COMMENT=()
   PLAN_HOW=()
+  PLAN_OVERALL=()
 }
 
 scm_do_tag_write() {
@@ -676,13 +693,17 @@ scm_apply_plans() {
   SCM_Q_OVERALL_TOTAL=""
   scm_proc_begin
   SCM_APPLY_TOTAL=$n
+  SCM_APPLY_OVERALL_TOTAL="${ACTIONABLE_COUNT:-}"
   for (( i = 0; i < n; i++ )); do
     SCM_APPLY_INDEX=$((i + 1))
+    SCM_APPLY_OVERALL_POS="${PLAN_OVERALL[i]:-}"
     scm_do_tag_write \
       "${PLAN_PATHS[i]}" "${PLAN_MAKE[i]}" "${PLAN_MODEL[i]}" "${PLAN_COMMENT[i]}" "${PLAN_HOW[i]}"
   done
   SCM_APPLY_INDEX=""
   SCM_APPLY_TOTAL=""
+  SCM_APPLY_OVERALL_POS=""
+  SCM_APPLY_OVERALL_TOTAL=""
   scm_proc_end
   trap scm_ctrl_c INT
   scm_clear_plans
@@ -1394,6 +1415,7 @@ PLAN_MAKE=()
 PLAN_MODEL=()
 PLAN_COMMENT=()
 PLAN_HOW=()
+PLAN_OVERALL=()
 FILES=()
 POSITIONALS=()
 

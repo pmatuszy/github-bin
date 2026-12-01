@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.105600 - exiftool bar: (N/M this batch, A/B overall) for files that still need a decision
 # v. 20261201.075500 - 70mai EV* files: offer file-name time minus 5s; [e] applies that for later EV files this run
 # v. 20261121.124500 - decide menu: [z] change batch size (extends or shortens the current decide round)
 # v. 20261121.102700 - File name date: accept leading YYYYMMDD without HHMMSS (e.g. 20150201_NVenc_….mp4 → 00:00:00)
@@ -38,6 +39,7 @@
 # v. 20261020.150400 - date menu: ASCII n/a so parenthetical notes share one column
 # v. 20261020.145500 - fix file / media dates when the name, filesystem, and tags disagree
 #
+# 2026.12.01 - v. 0.1.31 - exiftool progress shows this batch's write (28/50 this batch) and that file's place among every file that still needed a decision (78/1312 overall)
 # 2026.12.01 - v. 0.1.30 - 70mai event files (EV*): menu row Event -5s is the file-name stamp minus 5 seconds (becomes the oldest default). [e] queues that time for this file and every later EV* file; other names still prompt. [1] stays the unadjusted file-name time.
 # 2026.11.15 - v. 0.1.29 - SUMMARY prints Script + Version at the top (shared identity helper)
 # 2026.11.15 - v. 0.1.28 - Contour Make/Model metadata skips the duration>120s gate (short clips
@@ -375,6 +377,25 @@ mfd_ctrl_c() {
   exit 130
 }
 
+# "(28/50 this batch, 78/1312 overall)". Batch is this write queue. Overall is
+# this file's place among files that still needed a decision.
+mfd_exif_progress_counts() {
+  local batch="" overall=""
+  if [[ -n "${MFD_APPLY_INDEX:-}" && -n "${MFD_APPLY_TOTAL:-}" ]]; then
+    batch="${MFD_APPLY_INDEX}/${MFD_APPLY_TOTAL} this batch"
+  fi
+  if [[ "${MFD_APPLY_OVERALL_POS:-}" =~ ^[0-9]+$ && "${MFD_APPLY_OVERALL_TOTAL:-}" =~ ^[0-9]+$ ]] && (( MFD_APPLY_OVERALL_TOTAL > 0 )); then
+    overall="${MFD_APPLY_OVERALL_POS}/${MFD_APPLY_OVERALL_TOTAL} overall"
+  fi
+  if [[ -n "$batch" && -n "$overall" ]]; then
+    printf ' (%s, %s)' "$batch" "$overall"
+  elif [[ -n "$batch" ]]; then
+    printf ' (%s)' "$batch"
+  elif [[ -n "$overall" ]]; then
+    printf ' (%s)' "$overall"
+  fi
+}
+
 # Run exiftool in background; show % from *_exiftool_tmp when MFD_CURRENT_WRITE_FILE is set.
 mfd_run_exiftool() {
   local dest="${MFD_CURRENT_WRITE_FILE:-}" phase="exiftool"
@@ -419,10 +440,7 @@ mfd_run_exiftool() {
     fi
     bar="$(mfd_make_bar "$pct" "$bar_w")"
     base="${dest##*/}"
-    idx=""
-    if [[ -n "${MFD_APPLY_INDEX:-}" && -n "${MFD_APPLY_TOTAL:-}" ]]; then
-      idx=" (${MFD_APPLY_INDEX}/${MFD_APPLY_TOTAL})"
-    fi
+    idx="$(mfd_exif_progress_counts)"
     printf -v msg '%s %s  %3d%% [%s]  %s / %s%s' \
       "$(mfd_ts)" "$phase" "$pct" "$bar" \
       "$(mfd_format_bytes_short "$cur")" "$(mfd_format_bytes_short "$expected")" "$idx"
@@ -448,10 +466,7 @@ mfd_run_exiftool() {
   MFD_EXIFTOOL_PID=""
   if (( rc == 0 && expected > 0 )); then
     bar="$(mfd_make_bar 100 "$bar_w")"
-    idx=""
-    if [[ -n "${MFD_APPLY_INDEX:-}" && -n "${MFD_APPLY_TOTAL:-}" ]]; then
-      idx=" (${MFD_APPLY_INDEX}/${MFD_APPLY_TOTAL})"
-    fi
+    idx="$(mfd_exif_progress_counts)"
     printf -v msg '%s %s  %3d%% [%s]  %s / %s%s  %s' \
       "$(mfd_ts)" "$phase" 100 "$bar" \
       "$(mfd_format_bytes_short "$expected")" "$(mfd_format_bytes_short "$expected")" \
@@ -1395,6 +1410,7 @@ mfd_clear_plans() {
   PLAN_BEFORE_NAME=()
   PLAN_BEFORE_FS=()
   PLAN_BEFORE_MEDIA=()
+  PLAN_OVERALL=()
 }
 
 mfd_queue_epoch() {
@@ -1407,6 +1423,7 @@ mfd_queue_epoch() {
   PLAN_BEFORE_NAME+=("$4")
   PLAN_BEFORE_FS+=("$5")
   PLAN_BEFORE_MEDIA+=("$6")
+  PLAN_OVERALL+=("${MFD_Q_OVERALL_POS:-}")
 }
 
 mfd_queue_contour() {
@@ -1419,6 +1436,7 @@ mfd_queue_contour() {
   PLAN_BEFORE_NAME+=("$4")
   PLAN_BEFORE_FS+=("$5")
   PLAN_BEFORE_MEDIA+=("$6")
+  PLAN_OVERALL+=("${MFD_Q_OVERALL_POS:-}")
 }
 
 mfd_apply_plans() {
@@ -1444,10 +1462,12 @@ mfd_apply_plans() {
   MFD_Q_OVERALL_TOTAL=""
   mfd_proc_begin
   MFD_APPLY_TOTAL=$n
+  MFD_APPLY_OVERALL_TOTAL="${ACTIONABLE_COUNT:-}"
   for (( i = 0; i < n; i++ )); do
     kind="${PLAN_KIND[i]}"
     path="${PLAN_PATH[i]}"
     MFD_APPLY_INDEX=$((i + 1))
+    MFD_APPLY_OVERALL_POS="${PLAN_OVERALL[i]:-}"
     mfd_print_processing "$path"
     if [[ "$kind" == "contour" ]]; then
       if mfd_apply_contour_normalize "$path" "${PLAN_EPOCH[i]}" "${PLAN_END_E[i]}"; then
@@ -1470,6 +1490,8 @@ mfd_apply_plans() {
   done
   MFD_APPLY_INDEX=""
   MFD_APPLY_TOTAL=""
+  MFD_APPLY_OVERALL_POS=""
+  MFD_APPLY_OVERALL_TOTAL=""
   mfd_proc_end
   trap mfd_ctrl_c INT
   mfd_clear_plans
@@ -1999,6 +2021,7 @@ PLAN_LABEL=()
 PLAN_BEFORE_NAME=()
 PLAN_BEFORE_FS=()
 PLAN_BEFORE_MEDIA=()
+PLAN_OVERALL=()
 FILES=()
 POSITIONALS=()
 
