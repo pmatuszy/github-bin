@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.150500 - 70mai: clips already inside an existing same-camera merge are left out of new journeys (listed in the plan)
 # v. 20261201.145800 - run summary: 70mai journey table (front/back, duration, gap to next journey in d h m s)
 # v. 20261201.144000 - standalone gap for 70mai skips the other camera (front is not the next of back)
 # v. 20261201.143000 - small-gap chain skips 70mai NO*/EV* so front and back stay in separate journeys
@@ -157,6 +158,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.156 - 70mai: a NO*/EV* clip whose start falls inside an existing same-camera merge (…_FrontCam_concat.mp4 or …_BackCam_concat.mp4) is left out of new journeys, so it is not merged twice. The plan lists those clips and the merge they are in.
 # 2026.12.01 - v. 0.15.155 - Run summary lists 70mai journeys: one row per overlapping front/back span with start, end, duration (span when both cameras, else "front only" / "back only" length), Front and Back True/False, and the gap to the next journey as fixed d h m s columns.
 # 2026.12.01 - v. 0.15.154 - Standalone gap list: a 70mai NO*/EV* clip names the next file from the same camera. Front and back share a start time, so time order was showing …720B's next as …720F (about -30s) even though they are not a chain.
 # 2026.12.01 - v. 0.15.153 - Small-gap chaining no longer takes 70mai NO*/EV* clips. Front N ends as back N+1 starts, so the generic time sort was pairing …F with the next …B and then refusing the merge (2592x1944 vs 1920x1080). Those clips stay singles until the dashcam journey pass, which keeps each camera letter together.
@@ -1821,6 +1823,7 @@ pgm_record_script_start() {
   PGM_RUN_CODEC_SKIP_GROUPS=0
   PGM_SHORT_CLIP_NOTES=()
   PGM_RUN_DASHCAM_SPANS=()
+  PGM_DASHCAM_COVERED_NOTES=()
 }
 
 pgm_processing_begin() {
@@ -8131,6 +8134,58 @@ pgm_write_gopro_gpx_if_merged() {
   return 0
 }
 
+# Existing 70mai merges are named …_START_DATE_START_TIME-END_DATE_END_TIME_-_-_LABEL_FrontCam_concat.mp4
+# (END = start of the last clip). A NO*/EV* clip of the same camera that starts inside that span is
+# already in the merge, so it is left out of new journeys. Notes go to PGM_DASHCAM_COVERED_NOTES.
+dashcam_filter_already_merged() {
+  local -n _list=$1
+  local f base epoch cam covered ms me mcam mbase m
+  local d1 t1 d2 t2 cam_word
+  local -a kept=() merged=()
+  PGM_DASHCAM_COVERED_NOTES=()
+  for f in "${_list[@]}"; do
+    base="${f##*/}"
+    if [[ "$base" =~ ^([0-9]{8})_([0-9]{6})-([0-9]{8})_([0-9]{6})_-_-_.*_(FrontCam|BackCam)_concat\.[mM][pP]4$ ]]; then
+      d1="${BASH_REMATCH[1]}"; t1="${BASH_REMATCH[2]}"
+      d2="${BASH_REMATCH[3]}"; t2="${BASH_REMATCH[4]}"
+      cam_word="${BASH_REMATCH[5]}"
+      ms=$(gopro_datetime_to_epoch "$d1" "$t1" 2>/dev/null) || continue
+      me=$(gopro_datetime_to_epoch "$d2" "$t2" 2>/dev/null) || continue
+      if [[ "$cam_word" == FrontCam ]]; then mcam=F; else mcam=B; fi
+      merged+=("${ms} ${me} ${mcam} ${base}")
+    fi
+  done
+  if (( ${#merged[@]} == 0 )); then
+    return 0
+  fi
+  for f in "${_list[@]}"; do
+    base="${f##*/}"
+    if ! dashcam_parse_basename "$base"; then
+      kept+=("$f")
+      continue
+    fi
+    cam="$DASHCAM_CAM"
+    epoch=$(gopro_datetime_to_epoch "$DASHCAM_DATE" "$DASHCAM_TIME" 2>/dev/null) || {
+      kept+=("$f")
+      continue
+    }
+    covered=""
+    for m in "${merged[@]}"; do
+      read -r ms me mcam mbase <<< "$m"
+      if [[ "$mcam" == "$cam" ]] && (( epoch >= ms && epoch <= me )); then
+        covered="$mbase"
+        break
+      fi
+    done
+    if [[ -n "$covered" ]]; then
+      PGM_DASHCAM_COVERED_NOTES+=("${base}"$'\t'"${covered}")
+    else
+      kept+=("$f")
+    fi
+  done
+  _list=("${kept[@]}")
+}
+
 # Group 70mai NO* and EV* singles into continuous journeys.
 # Same camera letter, ordered by filename time (the sequence number restarts each day).
 # Sequence +1 and a start gap of about one clip (default 50–90s) stay in one journey.
@@ -8242,6 +8297,7 @@ build_chapter_groups() {
   PGM_FFPROBE_DUR_CACHE=()
   CONTOUR_SUSPECT_BLOBS=()
   CONTOUR_SUSPECT_NOTES=()
+  dashcam_filter_already_merged sorted
   for f in "${sorted[@]}"; do
     base="${f##*/}"
     if is_concat_output_basename "$base"; then
@@ -8551,6 +8607,15 @@ print_group_plan() {
       print_chapter_input_total_aligned '      ' "${#files[@]}"
       echo
     done
+  fi
+  if (( ${#PGM_DASHCAM_COVERED_NOTES[@]} )); then
+    local cov cb mb
+    echo "Already in an earlier 70mai merge (left out of new journeys):"
+    for cov in "${PGM_DASHCAM_COVERED_NOTES[@]}"; do
+      IFS=$'\t' read -r cb mb <<< "$cov"
+      printf '      %s  (in %s)\n' "$cb" "$mb"
+    done
+    echo
   fi
   if (( dashcam_groups > 0 )); then
     echo "Merge candidates (70mai NO* and EV* continuous journey; sequence +1, about a minute between normal starts, an event clip may start sooner; a longer gap starts a new journey):"
