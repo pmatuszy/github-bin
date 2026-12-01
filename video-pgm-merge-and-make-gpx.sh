@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.192233 - 70mai GPX: GPS log scan uses the same i/n progress counter as clip start times
 # v. 20261201.192025 - 70mai GPX: use tz_corr (was truncated tz_co), print scan progress, skip far-away GPS lines early
 # v. 20261201.191809 - 70mai GPX offer: say Wrote/Did not write from the real result, not "Created" after a no-points miss
 # v. 20261201.190232 - 70mai GPX: fix truncated awk heapsort line (best = r) that aborted GPX creation
@@ -166,6 +167,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.164 - 70mai GPX: reading GPSData*.txt uses the same rewriting i/n counter as "Reading clip start times" (phase "GPS logs"), then builds the track from the nearby lines.
 # 2026.12.01 - v. 0.15.163 - 70mai GPX: the awk used tz_co (always 0) instead of tz_corr, so the clock bias was off by the timezone and a short journey often got "no points" after a long silent scan. Fixed the name, print which logs are read and a line every million GPS lines, and skip history far from the journey early.
 # 2026.12.01 - v. 0.15.162 - 70mai GPX offer: after [G]/[e], the closing line follows what was written (Wrote / Did not write). "no points in this journey" is a failed write, not a success that then said "Created only the GPX files".
 # 2026.12.01 - v. 0.15.161 - 70mai GPX: the heapsort in the GPS awk had a truncated line ("best ="), so creating a missing .gpx failed with an awk syntax error. Restored "best = r".
@@ -7922,7 +7924,8 @@ dashcam_write_clip_windows_file() {
 dashcam_write_gpx_span() {
   local output_mp4="$1" first_date="$2" first_time="$3" last_date="$4" last_time="$5" stamp_src="$6"
   local windows_file="${7:-}"
-  local gpx tmp first_epoch last_epoch tz_corr nlog log_bytes=0 log f human
+  local gpx tmp first_epoch last_epoch tz_corr nlog log_bytes=0 f human i n_logs
+  local work near ts_lo ts_hi
   local -a logs=()
   gpx=$(dashcam_gpx_beside_output "$output_mp4")
   mapfile -t logs < <(dashcam_gps_logs || true)
@@ -7937,17 +7940,36 @@ dashcam_write_gpx_span() {
     log_bytes=$(( log_bytes + $(file_size_bytes "$f" 2>/dev/null || echo 0) ))
   done
   human=$(format_bytes_human "$log_bytes" 2>/dev/null || printf '%s B' "$log_bytes")
-  echo "$(pgm_ts) GPS: building ${gpx##*/}"
-  echo "$(pgm_ts)   Journey ${first_date} ${first_time} → ${last_date} ${last_time} (clip clock)"
-  if (( ${#logs[@]} == 1 )); then
-    echo "$(pgm_ts)   Reading 1 GPS log (${human}): ${logs[0]}"
-  else
-    echo "$(pgm_ts)   Reading ${#logs[@]} GPS logs (${human} total):"
-    for f in "${logs[@]}"; do
-      printf '    %s (%s)\n' "$f" "$(format_bytes_human "$(file_size_bytes "$f" 2>/dev/null || echo 0)" 2>/dev/null || echo '?')"
-    done
-  fi
-  echo "$(pgm_ts)   Scanning for points in this journey (large logs can take a few minutes)…"
+  n_logs=${#logs[@]}
+  # ±36 h around the journey: keep only nearby history for the file-by-file pass.
+  ts_lo=$(( first_epoch - 129600 ))
+  ts_hi=$(( last_epoch + 129600 + 120 ))
+  work=$(mktemp -d "${TMPDIR:-/tmp}/pgm_gpx_scan.XXXXXX") || return 1
+  near="${work}/near.csv"
+  : >"$near"
+  echo "$(pgm_ts) Reading GPS logs (${n_logs} file(s); ${human}) for ${gpx##*/}…"
+  i=0
+  for f in "${logs[@]}"; do
+    (( i++ )) || true
+    pgm_progress_update "GPS logs" "$i" "$n_logs" "$f"
+    awk -v ts_lo="$ts_lo" -v ts_hi="$ts_hi" '
+      {
+        sub(/\r$/, "")
+        if ($0 !~ /^[0-9]+,A,/) next
+        n = split($0, f, ",")
+        ts = f[1] + 0
+        if (ts < ts_lo || ts > ts_hi) next
+        for (i = 5; i <= n; i++) {
+          if (f[i] ~ /^(NO|EV)[0-9]{8}-[0-9]{6}-[0-9]{6}[A-Za-z]\.[Mm][Pp]4$/) {
+            print $0
+            next
+          }
+        }
+      }
+    ' "$f" >>"$near" || true
+  done
+  pgm_progress_end
+  echo "$(pgm_ts) Building track for ${first_date} ${first_time} → ${last_date} ${last_time}…"
   tmp="${gpx}.tmp.$$"
   if ! nlog=$(awk -v first_epoch="$first_epoch" -v last_epoch="$last_epoch" -v tz_corr="$tz_corr" \
       -v track_name="${gpx##*/}" -v out="$tmp" \
@@ -8010,19 +8032,12 @@ dashcam_write_gpx_span() {
       }
     }
     BEGIN {
-      # Keep only points near this journey (±36 h). Far-away history is not used for bias.
+      # Input is already limited to ±36 h around the journey; keep the same slack for filename clocks.
       slack = 129600
       ts_lo = first_epoch - slack
       ts_hi = last_epoch + slack + 120
-      nread = 0
-      nkept = 0
     }
     {
-      nread++
-      if (nread % 1000000 == 0) {
-        printf "[ GPS scan ] %d lines read, %d near this journey…\n", nread, nkept > "/dev/stderr"
-        fflush("/dev/stderr")
-      }
       sub(/\r$/, "")
       if ($0 !~ /^[0-9]+,A,/) next
       n = split($0, f, ",")
@@ -8050,11 +8065,8 @@ dashcam_write_gpx_span() {
       delta = ts - file_epoch
       pts[ts] = lat SUBSEP lon
       deltas[++nd] = delta
-      nkept++
     }
     END {
-      printf "[ GPS scan ] done: %d lines read, %d near this journey\n", nread, nkept > "/dev/stderr"
-      fflush("/dev/stderr")
       if (nd < 1) {
         print "0"
         exit 0
@@ -8135,11 +8147,13 @@ dashcam_write_gpx_span() {
       close(out)
       print m
     }
-  ' "${logs[@]}"); then
+  ' "$near"); then
+    rm -rf -- "$work"
     rm -f -- "$tmp"
     echo "$(pgm_ts) GPS: could not build ${gpx##*/}" >&2
     return 1
   fi
+  rm -rf -- "$work"
   if [[ ! "$nlog" =~ ^[0-9]+$ ]] || (( nlog < 1 )) || [[ ! -s "$tmp" ]]; then
     rm -f -- "$tmp"
     echo "$(pgm_ts) GPS: no points in this journey — did not write ${gpx##*/}"
@@ -10721,7 +10735,7 @@ dashcam_offer_gpx_only() {
     g)
       wrote=0
       failed=0
-      echo "$(pgm_ts) Building GPX for ${n} merged file(s). Progress is printed while each GPS log is scanned."
+      echo "$(pgm_ts) Building GPX for ${n} merged file(s)…"
       for i in "${!gpx_outs[@]}"; do
         if dashcam_write_gpx_from_concat "${gpx_outs[$i]}"; then
           wrote=$(( wrote + 1 ))
