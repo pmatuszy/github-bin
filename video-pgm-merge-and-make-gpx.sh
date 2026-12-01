@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.190232 - 70mai GPX: fix truncated awk heapsort line (best = r) that aborted GPX creation
 # v. 20261201.163305 - 70mai: pre-merge join preview cuts the left clip where the EV clip begins, same as the merge
 # v. 20261201.152459 - 70mai: an EV clip that repeats the end of the previous clip (camera pre-roll) is joined without the repeated seconds
 # v. 20261201.145008 - run summary: gap legend split over several lines in the source (same output)
@@ -163,6 +164,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.161 - 70mai GPX: the heapsort in the GPS awk had a truncated line ("best ="), so creating a missing .gpx failed with an awk syntax error. Restored "best = r".
 # 2026.12.01 - v. 0.15.160 - 70mai: the pre-merge join preview ([1] preview joins) uses the same cut as the merge, so a join with an EV clip no longer jumps back in the preview.
 # 2026.12.01 - v. 0.15.159 - 70mai: an EV clip starts with seconds the previous clip already holds (the picture jumped back at the join). Before the merge the last frame of the previous clip is looked up among the first frames of the EV clip; when found, the previous clip is cut at the frame where the EV clip begins and the group is joined with ffmpeg concat (stream copy). The seam times and the progress total account for the cut. Off with PGM_DASHCAM_EV_OVERLAP_TRIM=0.
 # 2026.12.01 - v. 0.15.158 - 70mai: a short clip (camera restart) no longer splits a journey. When the start-to-start gap is under 50 s, consecutive clips still join if the next starts 5 s before to 90 s after the previous clip ends.
@@ -7974,7 +7976,7 @@ dashcam_write_gpx_span() {
         r = l + 1
         best = i
         if (l <= n && (num ? (a[l] + 0) > (a[best] + 0) : a[l] > a[best])) best = l
-        if (r <= n && (num ? (a[r] + 0) > (a[best] + 0) : a[r] > a[best])) best = 
+        if (r <= n && (num ? (a[r] + 0) > (a[best] + 0) : a[r] > a[best])) best = r
         if (best == i) return
         tmp = a[i]; a[i] = a[best]; a[best] = tmp
         i = best
