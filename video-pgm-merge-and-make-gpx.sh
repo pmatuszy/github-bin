@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.210724 - pre-merge join preview: [a] skip remaining joins, [s] never play join previews for the rest of this run
 # v. 20261201.193451 - run summary: gap legend prints as four short lines (not one long line)
 # v. 20261201.193108 - chapter plan: i/n progress while scanning files and building 70mai journeys
 # v. 20261201.192917 - 70mai journey table: Duration uses the same fixed d h m s columns as Gap to next journey
@@ -170,6 +171,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.168 - Pre-merge join preview Repeat menu: [a] skip remaining joins in this group, [s] never play join previews for the rest of this run (same idea as seam preview).
 # 2026.12.01 - v. 0.15.167 - Run summary gap legend prints as four short lines on screen (earlier change only wrapped the source; the output was still one long line).
 # 2026.12.01 - v. 0.15.166 - Building chapter plan shows the same rewriting i/n counter (phase "Chapter plan") while checking existing merges, collecting pieces, and grouping 70mai journeys.
 # 2026.12.01 - v. 0.15.165 - 70mai journey table: Duration is fixed-width d h m s like Gap to next journey (Front/Back already show a single-camera journey).
@@ -2730,6 +2732,7 @@ prompt_pre_merge_join_previews() {
   echo "$(pgm_ts) Join preview: last ${before}s + first ${after}s → .pgm_join_preview_NN_DELETE_ME.mp4"
   echo
 
+  local skip_rest=0
   for (( i = 0; i < total_joins; i++ )); do
     join_num=$(( i + 1 ))
     ord="$(pgm_ordinal_seam_label "$join_num")"
@@ -2747,10 +2750,23 @@ prompt_pre_merge_join_previews() {
       pgm_arrow_menu n \
         "y|Repeat" \
         "n|Continue" \
+        "a|Skip all remaining joins" \
+        "s|Never play join previews for the rest of this run" \
         "q|Quit"
       choice="$REPLY"
       case "$choice" in
         y) continue ;;
+        a)
+          echo "$(pgm_ts) Skipping remaining joins."
+          skip_rest=1
+          break
+          ;;
+        s)
+          JOIN_PREVIEW_SKIP_RUN=1
+          echo "$(pgm_ts) Join preview off for the rest of this run."
+          skip_rest=1
+          break
+          ;;
         q)
           pgm_join_preview_cleanup
           trap video_merge_ctrl_c INT
@@ -2761,6 +2777,7 @@ prompt_pre_merge_join_previews() {
       esac
     done
     pgm_join_preview_cleanup
+    (( skip_rest )) && break
   done
   pgm_join_preview_cleanup
   trap video_merge_ctrl_c INT
