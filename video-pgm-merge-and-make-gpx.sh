@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.193451 - run summary: gap legend prints as four short lines (not one long line)
 # v. 20261201.193108 - chapter plan: i/n progress while scanning files and building 70mai journeys
 # v. 20261201.192917 - 70mai journey table: Duration uses the same fixed d h m s columns as Gap to next journey
 # v. 20261201.192233 - 70mai GPX: GPS log scan uses the same i/n progress counter as clip start times
@@ -169,6 +170,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.167 - Run summary gap legend prints as four short lines on screen (earlier change only wrapped the source; the output was still one long line).
 # 2026.12.01 - v. 0.15.166 - Building chapter plan shows the same rewriting i/n counter (phase "Chapter plan") while checking existing merges, collecting pieces, and grouping 70mai journeys.
 # 2026.12.01 - v. 0.15.165 - 70mai journey table: Duration is fixed-width d h m s like Gap to next journey (Front/Back already show a single-camera journey).
 # 2026.12.01 - v. 0.15.164 - 70mai GPX: reading GPSData*.txt uses the same rewriting i/n counter as "Reading clip start times" (phase "GPS logs"), then builds the track from the nearby lines.
@@ -9119,11 +9121,10 @@ print_group_plan() {
         printf '%-*s   %s\n' "$sa_w" "$base" "${sa_gap_txts[sa_i]}"
       fi
     done
-    local gap_help="      Gap (days d, hours h, minutes m, seconds s) = start of the next clip minus the end of this clip;"
-    gap_help+=" a leading - means they overlap. Clips chain when the gap is within ${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12} s"
-    gap_help+=" (up to ${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45} s is offered for review)."
-    gap_help+=" For 70mai NO*/EV*, the next clip is the next file from the same camera; front and back are not neighbours."
-    echo "$gap_help"
+    echo "      Gap (days d, hours h, minutes m, seconds s) = start of the next clip minus the end of this clip;"
+    echo "      a leading - means they overlap. Clips chain when the gap is within ${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12} s"
+    echo "      (up to ${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45} s is offered for review)."
+    echo "      For 70mai NO*/EV*, the next clip is the next file from the same camera; front and back are not neighbours."
     echo
   fi
   print_orphan_concat_section "${all_mp4[@]}"
