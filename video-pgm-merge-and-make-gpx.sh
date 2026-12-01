@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.213030 - chapter plan: drop the triple per-file "Chapter plan" counter; 70mai grouping uses its own phase
 # v. 20261201.212425 - 70mai: split a journey only when front and back both have a hole near the same time
 # v. 20261201.212256 - 70mai: a short clip with a real hole (≥8 s) starts a new journey; front/back pairs list by start time
 # v. 20261201.210724 - pre-merge join preview: [a] skip remaining joins, [s] never play join previews for the rest of this run
@@ -173,6 +174,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.171 - Chapter plan no longer runs three per-file "Chapter plan" counters (find merges / skip covered / collect pieces). Those passes are quiet; 70mai grouping uses phase "70mai journeys". Media tags still advance by 12 (exiftool batch size).
 # 2026.12.01 - v. 0.15.170 - 70mai: a journey splits at a hole only when front and back both show one near the same time (PGM_DASHCAM_DUAL_HOLE_SEC, default 10 s). A hole on one camera alone stays in the same journey (glitch). Refines v. 0.15.169.
 # 2026.12.01 - v. 0.15.169 - 70mai: a short clip with a real hole after it (≥ PGM_DASHCAM_SHORT_HOLE_SEC, default 8 s) starts a new journey. Front and back that share that hole both split and are listed next to each other by start time. Only a tinier hole (camera restart) keeps one journey. Refines v. 0.15.158, which had allowed up to 90 s after the clip end.
 # 2026.12.01 - v. 0.15.168 - Pre-merge join preview Repeat menu: [a] skip remaining joins in this group, [s] never play join previews for the rest of this run (same idea as seam preview).
@@ -8445,13 +8447,11 @@ dashcam_filter_already_merged() {
   local -n _list=$1
   local f base epoch cam covered ms me mcam mbase m
   local d1 t1 d2 t2 cam_word
-  local i=0 n=${#_list[@]}
+  local n=${#_list[@]}
   local -a kept=() merged=()
   PGM_DASHCAM_COVERED_NOTES=()
   (( n > 0 )) || return 0
   for f in "${_list[@]}"; do
-    (( i++ )) || true
-    pgm_progress_update "Chapter plan" "$i" "$n" "$f"
     base="${f##*/}"
     if [[ "$base" =~ ^([0-9]{8})_([0-9]{6})-([0-9]{8})_([0-9]{6})_-_-_.*_(FrontCam|BackCam)_concat\.[mM][pP]4$ ]]; then
       d1="${BASH_REMATCH[1]}"; t1="${BASH_REMATCH[2]}"
@@ -8464,13 +8464,9 @@ dashcam_filter_already_merged() {
     fi
   done
   if (( ${#merged[@]} == 0 )); then
-    pgm_progress_end
     return 0
   fi
-  i=0
   for f in "${_list[@]}"; do
-    (( i++ )) || true
-    pgm_progress_update "Chapter plan" "$i" "$n" "$f"
     base="${f##*/}"
     if ! dashcam_parse_basename "$base"; then
       kept+=("$f")
@@ -8499,7 +8495,6 @@ dashcam_filter_already_merged() {
       kept+=("$f")
     fi
   done
-  pgm_progress_end
   _list=("${kept[@]}")
 }
 
@@ -8703,7 +8698,7 @@ build_dashcam_journey_groups() {
       [[ -z "$f" ]] && continue
       (( i++ )) || true
       if (( total > 0 )); then
-        pgm_progress_update "Chapter plan" "$i" "$total" "$f"
+        pgm_progress_update "70mai journeys" "$i" "$total" "$f"
       fi
       dashcam_parse_basename "${f##*/}" || {
         kept+=("$f")
@@ -8807,7 +8802,7 @@ build_dashcam_journey_groups() {
 build_chapter_groups() {
   local -a sorted=("$@")
   GROUP_BLOBS=()
-  local f base i=0
+  local f base
   local -a rest1=() rest2=() preload=()
   local n=${#sorted[@]}
 
@@ -8820,12 +8815,7 @@ build_chapter_groups() {
   n=${#sorted[@]}
   PGM_DASHCAM_PIECES=()
   PGM_DASHCAM_CHAINED_PIECES=()
-  i=0
   for f in "${sorted[@]}"; do
-    (( i++ )) || true
-    if (( n > 0 )); then
-      pgm_progress_update "Chapter plan" "$i" "$n" "$f"
-    fi
     base="${f##*/}"
     if dashcam_is_piece_name "$base"; then
       PGM_DASHCAM_PIECES+=("$f")
@@ -8836,7 +8826,6 @@ build_chapter_groups() {
     fi
     preload+=( "$f" )
   done
-  pgm_progress_end
   pgm_hybrid_preload_files "${preload[@]}"
 
   # 1) raw GoPro chapter files (GXccnnnn[_Proxy].MP4) -> key-based groups
