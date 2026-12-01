@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.163305 - 70mai: pre-merge join preview cuts the left clip where the EV clip begins, same as the merge
 # v. 20261201.152459 - 70mai: an EV clip that repeats the end of the previous clip (camera pre-roll) is joined without the repeated seconds
 # v. 20261201.145008 - run summary: gap legend split over several lines in the source (same output)
 # v. 20261201.154500 - 70mai: consecutive clips also join when the next starts soon after a short clip ends (camera restart), not only 50–90 s after the previous start
@@ -162,6 +163,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.160 - 70mai: the pre-merge join preview ([1] preview joins) uses the same cut as the merge, so a join with an EV clip no longer jumps back in the preview.
 # 2026.12.01 - v. 0.15.159 - 70mai: an EV clip starts with seconds the previous clip already holds (the picture jumped back at the join). Before the merge the last frame of the previous clip is looked up among the first frames of the EV clip; when found, the previous clip is cut at the frame where the EV clip begins and the group is joined with ffmpeg concat (stream copy). The seam times and the progress total account for the cut. Off with PGM_DASHCAM_EV_OVERLAP_TRIM=0.
 # 2026.12.01 - v. 0.15.158 - 70mai: a short clip (camera restart) no longer splits a journey. When the start-to-start gap is under 50 s, consecutive clips still join if the next starts 5 s before to 90 s after the previous clip ends.
 # 2026.12.01 - v. 0.15.157 - 70mai: an existing merge (…_START-END_…_FrontCam|BackCam_concat.mp4) is a journey piece. New clips of that camera join it when they start within the usual gap after its end, so a later merge continues the journey (the old merge is offered for deletion like any input). The journey table is printed in the plan, before the GPX question; the end-of-run copy is removed.
@@ -2490,7 +2492,7 @@ build_pre_merge_join_preview_file() {
   local left="$1" right="$2" join_num="$3"
   local before after left_dur right_dur left_start left_len right_len
   local out work part_a part_b list rc=0
-  local left_abs right_abs
+  local left_abs right_abs left_trim left_outpoint
 
   before="${PGM_JOIN_PREVIEW_BEFORE:-2}"
   after="${PGM_JOIN_PREVIEW_AFTER:-2}"
@@ -2519,6 +2521,12 @@ build_pre_merge_join_preview_file() {
     echo "$(pgm_ts) Cannot read duration for join preview." >&2
     return 1
   fi
+  # A 70mai EV clip repeats the end of the clip before it: the real merge cuts the left clip
+  # there, so the preview has to cut it at the same place.
+  dashcam_overlap_prepare "$left" "$right" >&2
+  left_trim=$(dashcam_overlap_trim_for_pair "$left" "$right")
+  left_outpoint=$(dashcam_overlap_outpoint_for_pair "$left" "$right")
+  left_dur=$(awk -v d="$left_dur" -v t="$left_trim" 'BEGIN { printf "%.3f", d - t }')
   left_start=$(awk -v d="$left_dur" -v b="$before" 'BEGIN {
     if (d + 0 <= b + 0) printf "0"; else printf "%.3f", d - b
   }')
@@ -2536,8 +2544,19 @@ build_pre_merge_join_preview_file() {
   part_b="${work}/b.mp4"
   list="${work}/list.txt"
 
+  if [[ -n "$left_outpoint" ]]; then
+    # Same cut as the merge: concat in/out points on the original files.
+    : >"$list"
+    printf "file '%s'\n" "$(pgm_ffmpeg_concat_escape_path "$left_abs")" >>"$list"
+    printf 'inpoint %s\n' "$(awk -v o="$left_outpoint" -v b="$before" 'BEGIN { s = o - b; if (s < 0) s = 0; printf "%.6f", s }')" >>"$list"
+    printf 'outpoint %s\n' "$left_outpoint" >>"$list"
+    printf "file '%s'\n" "$(pgm_ffmpeg_concat_escape_path "$right_abs")" >>"$list"
+    printf 'outpoint %s\n' "$right_len" >>"$list"
+    ffmpeg -y -hide_banner -loglevel error -stats \
+      -f concat -safe 0 -i "$list" -c copy -movflags +faststart "$out" 2>/dev/null
+    rc=$?
   # Prefer stream-copy cuts + concat (same look as Contour merge when it works).
-  if ffmpeg -y -hide_banner -loglevel error \
+  elif ffmpeg -y -hide_banner -loglevel error \
       -ss "$left_start" -i "$left_abs" -t "$left_len" \
       -c copy -avoid_negative_ts make_zero "$part_a" 2>/dev/null \
     && ffmpeg -y -hide_banner -loglevel error \
@@ -2594,7 +2613,7 @@ build_pre_merge_join_preview_file() {
 # Build (or reuse) the DELETE_ME stitch and play it as one clip (pre-merge [1]).
 play_pre_merge_join_preview_once() {
   local player="$1" left="$2" right="$3" join_num="$4" total_joins="$5" ord="$6"
-  local before after left_dur right_dur left_len right_len
+  local before after left_dur right_dur left_len right_len left_cut
   local preview_w preview_h gap_note="" preview=""
   local -a player_args=()
 
@@ -2636,6 +2655,10 @@ play_pre_merge_join_preview_once() {
     return 1
   fi
   echo "  Built: ${preview}"
+  left_cut=$(dashcam_overlap_trim_for_pair "$left" "$right")
+  if [[ "$left_cut" != 0 ]]; then
+    echo "  ${right##*/} repeats the last ${left_cut}s of ${left##*/}; the left clip is cut there, as in the merge."
+  fi
 
   player_args=( --silent --no-countdown )
   if [[ -n "$preview_w" && -n "$preview_h" ]]; then
