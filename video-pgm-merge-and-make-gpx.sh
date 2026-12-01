@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.212425 - 70mai: split a journey only when front and back both have a hole near the same time
 # v. 20261201.212256 - 70mai: a short clip with a real hole (≥8 s) starts a new journey; front/back pairs list by start time
 # v. 20261201.210724 - pre-merge join preview: [a] skip remaining joins, [s] never play join previews for the rest of this run
 # v. 20261201.193451 - run summary: gap legend prints as four short lines (not one long line)
@@ -172,6 +173,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.170 - 70mai: a journey splits at a hole only when front and back both show one near the same time (PGM_DASHCAM_DUAL_HOLE_SEC, default 10 s). A hole on one camera alone stays in the same journey (glitch). Refines v. 0.15.169.
 # 2026.12.01 - v. 0.15.169 - 70mai: a short clip with a real hole after it (≥ PGM_DASHCAM_SHORT_HOLE_SEC, default 8 s) starts a new journey. Front and back that share that hole both split and are listed next to each other by start time. Only a tinier hole (camera restart) keeps one journey. Refines v. 0.15.158, which had allowed up to 90 s after the clip end.
 # 2026.12.01 - v. 0.15.168 - Pre-merge join preview Repeat menu: [a] skip remaining joins in this group, [s] never play join previews for the rest of this run (same idea as seam preview).
 # 2026.12.01 - v. 0.15.167 - Run summary gap legend prints as four short lines on screen (earlier change only wrapped the source; the output was still one long line).
@@ -574,10 +576,11 @@ Merge behaviour:
     An EV clip is an event in that same recording. When its sequence number is the
     next one, it stays in the journey, on the front camera and on the back camera,
     even though it starts closer than a minute to the clips around it.
-    A short clip with a real hole after it (default ≥ 8 s not recorded,
-    PGM_DASHCAM_SHORT_HOLE_SEC) starts a new journey. Front and back that share that
-    hole both split there and are listed next to each other by start time. Only a
-    tiny hole (camera restart, under that threshold) keeps the same journey.
+    A hole after a clip splits a journey only when front and back both show a gap
+    of at least about 10 s near the same time (PGM_DASHCAM_DUAL_HOLE_SEC; raise it
+    to 20–30 if you want only longer stops). A gap on one camera alone stays in
+    the same journey (treated as a glitch). Matching front/back segments are listed
+    next to each other by start time.
     An EV clip often begins with a few seconds the previous clip already holds
     (pre-event footage). The script finds those seconds by comparing the last frame
     of the previous clip with the first frames of the EV clip, cuts the previous clip
@@ -727,11 +730,16 @@ Environment:
                           (default: 20 s).
   PGM_DASHCAM_SHORT_HOLE_SEC
                           A clip is short when the next filename starts this many
-                          seconds after the video ends (default: 8). That hole also
-                          starts a new 70mai journey (front and back that share it
-                          both split). A smaller hole after a short clip is treated
-                          as a camera restart and stays in the same journey. The
-                          last clip of a journey is not treated as short.
+                          seconds after the video ends (default: 8). The last clip
+                          of a journey is not treated as short.
+  PGM_DASHCAM_DUAL_HOLE_SEC
+                          Front and back must both show a hole at least this many
+                          seconds (default: 10) near the same time before a 70mai
+                          journey splits there. A hole on one camera alone is kept
+                          in the same journey (likely a glitch).
+  PGM_DASHCAM_DUAL_HOLE_ALIGN_SEC
+                          How close the front and back holes must be in time to
+                          count as the same stop (default: 60).
   PGM_DASHCAM_GPX_SEG_GAP_SEC
                           GPS points this far apart become a new GPX segment
                           (default: 8), so a hole in the video is a gap on the map.
@@ -8527,24 +8535,101 @@ dashcam_piece_is_chained() {
   return 1
 }
 
+# Print "cam\tnext_start_epoch\thole_sec" for consecutive same-camera clips with a hole ≥ min_hole.
+dashcam_list_clip_holes() {
+  local min_hole="$1"
+  shift
+  local -a files=("$@")
+  local i f nxt prev_e cur_s hole prev_seq cur_seq cam
+  (( ${#files[@]} >= 2 )) || return 0
+  for (( i = 0; i < ${#files[@]} - 1; i++ )); do
+    f="${files[$i]}"
+    nxt="${files[$((i + 1))]}"
+    dashcam_parse_basename "${f##*/}" || continue
+    cam="$DASHCAM_CAM"
+    prev_seq=$DASHCAM_SEQ
+    prev_e=$(gopro_datetime_to_epoch "$DASHCAM_DATE" "$DASHCAM_TIME" 2>/dev/null) || continue
+    prev_e=$(dashcam_end_epoch_of "$f" "$prev_e") || continue
+    dashcam_parse_basename "${nxt##*/}" || continue
+    [[ "$DASHCAM_CAM" == "$cam" ]] || continue
+    cur_seq=$DASHCAM_SEQ
+    (( cur_seq == prev_seq + 1 )) || continue
+    cur_s=$(gopro_datetime_to_epoch "$DASHCAM_DATE" "$DASHCAM_TIME" 2>/dev/null) || continue
+    hole=$(( cur_s - prev_e ))
+    (( hole >= min_hole )) || continue
+    printf '%s\t%s\t%s\n' "$cam" "$cur_s" "$hole"
+  done
+}
+
+# Fill nameref array with next-start epochs where front and back both have a hole ≥ min_hole
+# within align seconds of each other.
+dashcam_dual_hole_split_epochs() {
+  local -n _out=$1
+  local min_hole="$2" align="$3"
+  shift 3
+  local -a files=("$@")
+  local -a f_holes=() b_holes=() line
+  local cam t hole t2 hole2 ft bt
+  _out=()
+  (( ${#files[@]} >= 2 )) || return 0
+  while IFS=$'\t' read -r cam t hole; do
+    [[ -n "$cam" ]] || continue
+    if [[ "$cam" == F ]]; then
+      f_holes+=( "$t $hole" )
+    elif [[ "$cam" == B ]]; then
+      b_holes+=( "$t $hole" )
+    fi
+  done < <(dashcam_list_clip_holes "$min_hole" "${files[@]}")
+  (( ${#f_holes[@]} > 0 && ${#b_holes[@]} > 0 )) || return 0
+  for ft in "${f_holes[@]}"; do
+    t=${ft%% *}
+    hole=${ft#* }
+    for bt in "${b_holes[@]}"; do
+      t2=${bt%% *}
+      hole2=${bt#* }
+      if (( t >= t2 - align && t <= t2 + align )); then
+        _out+=( "$t" )
+        _out+=( "$t2" )
+      fi
+    done
+  done
+}
+
+# True when cur_start is near a dual front/back hole split epoch.
+dashcam_is_dual_hole_split() {
+  local cur_s="$1" align="$2"
+  shift 2
+  local e
+  [[ -n "$cur_s" ]] || return 1
+  for e in "$@"; do
+    [[ "$e" =~ ^[0-9]+$ ]] || continue
+    if (( cur_s >= e - align && cur_s <= e + align )); then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Group 70mai NO* and EV* singles into continuous journeys.
 # Same camera letter, ordered by filename time (the sequence number restarts each day).
 # Sequence +1 and a start gap of about one clip (default 50–90s) stay in one journey.
 # An EV clip with the next sequence number stays in that journey even when the gap
 # is shorter than a minute. A longer gap starts a new journey. Front and rear stay apart.
-# A short clip with a real hole (≥ PGM_DASHCAM_SHORT_HOLE_SEC, default 8 s) after it
-# starts a new journey (front and back usually hit the same hole and split together).
-# Only a tiny hole after a short clip (camera restart, under that threshold) keeps the run.
+# A hole after a clip splits the journey only when front and back both show a large enough
+# gap near the same time (PGM_DASHCAM_DUAL_HOLE_SEC). One camera alone does not split.
 build_dashcam_journey_groups() {
   local -a kept=() new_groups=() keys_seen=() files=() key_files=() run=()
+  local -a all_dash_files=() dual_split_epochs=()
   local -A by_key=()
-  local blob f base key prev_seq prev_kind prev_epoch cur_seq cur_kind cur_epoch gap min_gap max_gap hole_max joined rf
-  local i=0 total=0
+  local blob f base key prev_seq prev_kind prev_epoch cur_seq cur_kind cur_epoch gap min_gap max_gap joined rf
+  local dual_hole dual_align i=0 total=0
 
   max_gap="${PGM_DASHCAM_MAX_GAP_SEC:-90}"
   [[ "$max_gap" =~ ^[0-9]+$ ]] || max_gap=90
-  hole_max="${PGM_DASHCAM_SHORT_HOLE_SEC:-8}"
-  [[ "$hole_max" =~ ^[0-9]+$ ]] || hole_max=8
+  dual_hole="${PGM_DASHCAM_DUAL_HOLE_SEC:-10}"
+  [[ "$dual_hole" =~ ^[0-9]+$ ]] || dual_hole=10
+  dual_align="${PGM_DASHCAM_DUAL_HOLE_ALIGN_SEC:-60}"
+  [[ "$dual_align" =~ ^[0-9]+$ ]] || dual_align=60
 
   for blob in "${GROUP_BLOBS[@]}"; do
     group_files_to_array "$blob" files
@@ -8591,9 +8676,16 @@ build_dashcam_journey_groups() {
       done <<< "${by_key[$key]}" | LC_ALL=C sort -t $'\t' -k1,1 -k2,2n | cut -f3-
     )
     sorted_by_key[key_idx]="$(printf '%s\n' "${key_files[@]}")"
+    all_dash_files+=( "${key_files[@]}" )
     total=$(( total + ${#key_files[@]} ))
     key_idx=$(( key_idx + 1 ))
   done
+
+  # Split only where front and back both have a large enough hole near the same time.
+  dashcam_dual_hole_split_epochs dual_split_epochs "$dual_hole" "$dual_align" "${all_dash_files[@]}"
+  if (( ${#dual_split_epochs[@]} > 0 )); then
+    echo "$(pgm_ts) 70mai: front and back both have a ≥${dual_hole}s hole at the same stop — splitting journeys there."
+  fi
 
   key_idx=0
   for key in "${keys_seen[@]}"; do
@@ -8642,9 +8734,13 @@ build_dashcam_journey_groups() {
         fi
       elif [[ -n "$gap" ]] && (( cur_seq == prev_seq + 1 && gap >= min_gap && gap <= max_gap )); then
         joined=1
-      elif (( cur_seq == prev_seq + 1 )) && dashcam_piece_chain_ok "${run[-1]}" "$prev_epoch" "$cur_epoch" "$hole_max"; then
-        # Short clip, almost no missing time (camera restart). A larger hole starts a new journey.
+      elif (( cur_seq == prev_seq + 1 )) && dashcam_piece_chain_ok "${run[-1]}" "$prev_epoch" "$cur_epoch" "$max_gap"; then
+        # Short clip / one-camera glitch: keep going unless front and back both gap here.
         joined=1
+      fi
+      if (( joined )) && [[ -n "$cur_epoch" ]] \
+        && dashcam_is_dual_hole_split "$cur_epoch" "$dual_align" "${dual_split_epochs[@]+"${dual_split_epochs[@]}"}"; then
+        joined=0
       fi
       if (( joined )); then
         run+=( "$f" )
