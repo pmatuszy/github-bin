@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.152459 - 70mai: an EV clip that repeats the end of the previous clip (camera pre-roll) is joined without the repeated seconds
 # v. 20261201.145008 - run summary: gap legend split over several lines in the source (same output)
 # v. 20261201.154500 - 70mai: consecutive clips also join when the next starts soon after a short clip ends (camera restart), not only 50–90 s after the previous start
 # v. 20261201.151000 - 70mai: merged journey files (…_FrontCam_concat.mp4) join new clips of the same camera; journey table moved into the plan (before the GPX question)
@@ -161,6 +162,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.159 - 70mai: an EV clip starts with seconds the previous clip already holds (the picture jumped back at the join). Before the merge the last frame of the previous clip is looked up among the first frames of the EV clip; when found, the previous clip is cut at the frame where the EV clip begins and the group is joined with ffmpeg concat (stream copy). The seam times and the progress total account for the cut. Off with PGM_DASHCAM_EV_OVERLAP_TRIM=0.
 # 2026.12.01 - v. 0.15.158 - 70mai: a short clip (camera restart) no longer splits a journey. When the start-to-start gap is under 50 s, consecutive clips still join if the next starts 5 s before to 90 s after the previous clip ends.
 # 2026.12.01 - v. 0.15.157 - 70mai: an existing merge (…_START-END_…_FrontCam|BackCam_concat.mp4) is a journey piece. New clips of that camera join it when they start within the usual gap after its end, so a later merge continues the journey (the old merge is offered for deletion like any input). The journey table is printed in the plan, before the GPX question; the end-of-run copy is removed.
 # 2026.12.01 - v. 0.15.156 - 70mai: a NO*/EV* clip whose start falls inside an existing same-camera merge (…_FrontCam_concat.mp4 or …_BackCam_concat.mp4) is left out of new journeys, so it is not merged twice. The plan lists those clips and the merge they are in.
@@ -552,6 +554,11 @@ Merge behaviour:
     An EV clip is an event in that same recording. When its sequence number is the
     next one, it stays in the journey, on the front camera and on the back camera,
     even though it starts closer than a minute to the clips around it.
+    An EV clip often begins with a few seconds the previous clip already holds
+    (pre-event footage). The script finds those seconds by comparing the last frame
+    of the previous clip with the first frames of the EV clip, cuts the previous clip
+    where the EV clip begins, and joins the group with ffmpeg concat (stream copy)
+    so the join is continuous. No match means the clips are joined as they are.
     The sequence number restarts each day, so it is not used as the sort key.
     A longer gap starts the next journey. The merged file is named from the first
     and last clip times plus the dashcam label (default 70mai-A510) and camera
@@ -688,6 +695,12 @@ Environment:
                           much longer chapter (e.g. after a quick battery change).
   PGM_DASHCAM_MAX_GAP_SEC Max seconds between 70mai clip start times to stay in one
                           journey (default: 90). Gaps above this start a new group.
+  PGM_DASHCAM_EV_OVERLAP_TRIM
+                          1 (default): cut the seconds an EV clip repeats from the end of
+                          the previous 70mai clip. 0: join the clips as they are.
+  PGM_DASHCAM_EV_OVERLAP_MAX_SEC
+                          How far into an EV clip to look for the repeated picture
+                          (default: 20 s).
   PGM_DASHCAM_SHORT_HOLE_SEC
                           A clip is short when the next filename starts this many
                           seconds after the video ends (default: 8). The last clip
@@ -2125,15 +2138,18 @@ merge_compute_boundaries() {
   local -n _out_right=$3
   shift 3
   local -a files=("$@")
-  local f dur cumulative=0 i
+  local f dur cumulative=0 i trim
 
   _out_times=()
   _out_left=()
   _out_right=()
   (( ${#files[@]} >= 2 )) || return 1
 
+  dashcam_overlap_prepare "${files[@]}" >&2
   for (( i = 0; i < ${#files[@]} - 1; i++ )); do
     dur=$(ffprobe_duration_seconds "${files[$i]}") || return 1
+    trim=$(dashcam_overlap_trim_for_pair "${files[$i]}" "${files[$((i + 1))]}")
+    dur=$(awk -v d="$dur" -v t="$trim" 'BEGIN { printf "%.6f", d - t }')
     cumulative=$(awk -v c="$cumulative" -v d="$dur" 'BEGIN { printf "%.6f", c + d }')
     _out_times+=( "$cumulative" )
     _out_left+=( "${files[$i]##*/}" )
@@ -6261,7 +6277,7 @@ pgm_ffmpeg_concat_copy_files() {
   local out="$1"
   shift
   local -a files=("$@")
-  local list f abs d total_sec=0 rc=0
+  local list f abs d total_sec=0 rc=0 i outp trim ntrim=0
   (( ${#files[@]} >= 2 )) || return 1
   [[ -n "$out" ]] || return 1
   if ! command -v ffmpeg >/dev/null 2>&1; then
@@ -6270,15 +6286,32 @@ pgm_ffmpeg_concat_copy_files() {
   fi
   list=$(mktemp "${TMPDIR:-/tmp}/pgm_ffmpeg_concat.XXXXXX.txt") || return 1
   : >"$list"
-  for f in "${files[@]}"; do
+  for (( i = 0; i < ${#files[@]}; i++ )); do
+    f="${files[$i]}"
     abs=$(pgm_abs_path "$f" 2>/dev/null) || abs="$f"
     abs=$(pgm_ffmpeg_concat_escape_path "$abs")
     printf "file '%s'\n" "$abs" >>"$list"
+    if (( i + 1 < ${#files[@]} )); then
+      outp=$(dashcam_overlap_outpoint_for_pair "$f" "${files[$((i + 1))]}")
+      if [[ -n "$outp" ]]; then
+        printf 'outpoint %s\n' "$outp" >>"$list"
+        ntrim=$(( ntrim + 1 ))
+      fi
+    fi
   done
-  echo "$(pgm_ts) Using ffmpeg concat copy (Contour or MP3-audio chapters; mp4_merge breaks HandBrake HEVC+MP3)…"
-  for f in "${files[@]}"; do
+  if (( ntrim > 0 )); then
+    echo "$(pgm_ts) Using ffmpeg concat copy (70mai: ${ntrim} clip end(s) cut where an EV clip repeats the picture)…"
+  else
+    echo "$(pgm_ts) Using ffmpeg concat copy (Contour or MP3-audio chapters; mp4_merge breaks HandBrake HEVC+MP3)…"
+  fi
+  for (( i = 0; i < ${#files[@]}; i++ )); do
+    f="${files[$i]}"
     d=$(ffprobe_duration_seconds "$f" 2>/dev/null) || d=0
-    total_sec=$(awk -v a="$total_sec" -v b="${d:-0}" 'BEGIN { printf "%.3f", a + b }')
+    trim=0
+    if (( i + 1 < ${#files[@]} )); then
+      trim=$(dashcam_overlap_trim_for_pair "$f" "${files[$((i + 1))]}")
+    fi
+    total_sec=$(awk -v a="$total_sec" -v b="${d:-0}" -v t="$trim" 'BEGIN { printf "%.3f", a + b - t }')
   done
   if [[ -t 1 ]]; then
     ffmpeg -y -hide_banner -nostdin -loglevel error -nostats -progress pipe:1 \
@@ -7013,6 +7046,135 @@ group_is_dashcam() {
     fi
   done
   return 0
+}
+
+# An EV clip starts with a few seconds the previous clip already holds (the camera saves
+# pre-event footage). Joined as is, the picture jumps back by that many seconds at the seam.
+# The overlap is found by looking for the last frame of the previous clip among the first
+# frames of the EV clip. The previous clip is then cut off at the frame where the EV clip begins.
+PGM_DASHCAM_EV_OVERLAP_TRIM="${PGM_DASHCAM_EV_OVERLAP_TRIM:-1}"
+PGM_DASHCAM_EV_OVERLAP_MAX_SEC="${PGM_DASHCAM_EV_OVERLAP_MAX_SEC:-20}"
+declare -A PGM_DASHCAM_OVERLAP_CACHE=()
+
+# Frames of $1 as 64x36 grey bytes into $4. $2 $3 is an ffmpeg input option: -sseof -3 (last 3 s) or -t 20 (first 20 s).
+dashcam_overlap_dump_frames() {
+  local src="$1" seek_opt="$2" seek_val="$3" out="$4"
+  ffmpeg -v error -nostdin "$seek_opt" "$seek_val" -i "$src" -an \
+    -vf scale=64:36,format=gray -f rawvideo -y "$out" 2>/dev/null
+}
+
+# Prints "<trim seconds> <outpoint>" when the clip $2 begins inside the clip $1, else nothing.
+# trim = length of the repeated stretch; outpoint = where concat must stop reading $1.
+dashcam_overlap_detect() {
+  local left="$1" right="$2" max_sec fps work k trim outp
+  command -v ffmpeg >/dev/null 2>&1 || return 1
+  command -v ffprobe >/dev/null 2>&1 || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  max_sec="$PGM_DASHCAM_EV_OVERLAP_MAX_SEC"
+  [[ "$max_sec" =~ ^[0-9]+([.][0-9]+)?$ ]] || max_sec=20
+  fps=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate \
+    -of default=nw=1:nk=1 -- "$right" 2>/dev/null | head -n1)
+  fps=$(awk -v f="$fps" 'BEGIN {
+    n = split(f, a, "/")
+    if (n == 2 && a[2] + 0 > 0) printf "%.6f", a[1] / a[2]
+    else if (f + 0 > 0) printf "%.6f", f + 0
+  }')
+  [[ -n "$fps" ]] || return 1
+  work=$(mktemp -d "${TMPDIR:-/tmp}/pgm_overlap.XXXXXX") || return 1
+  if ! dashcam_overlap_dump_frames "$left" -sseof -3 "$work/l.raw" \
+    || ! dashcam_overlap_dump_frames "$right" -t "$max_sec" "$work/r.raw"; then
+    rm -rf -- "$work"
+    return 1
+  fi
+  k=$(python3 - "$work/l.raw" "$work/r.raw" <<'PY'
+import sys
+fs = 64 * 36
+with open(sys.argv[1], "rb") as f:
+    lraw = f.read()
+with open(sys.argv[2], "rb") as f:
+    rraw = f.read()
+if len(lraw) < fs or len(rraw) < 3 * fs:
+    sys.exit(0)
+last = lraw[-fs:]
+n = len(rraw) // fs
+d = [sum(abs(a - b) for a, b in zip(last, rraw[i * fs:(i + 1) * fs])) / fs for i in range(n)]
+kmin = min(range(n), key=lambda i: d[i])
+if kmin < 1 or kmin >= n - 1:
+    sys.exit(0)
+if d[kmin] > 4.0 or d[kmin] > 0.6 * min(d[kmin - 1], d[kmin + 1]):
+    sys.exit(0)
+print(kmin)
+PY
+  ) || k=""
+  if [[ -z "$k" ]]; then
+    rm -rf -- "$work"
+    return 0
+  fi
+  trim=$(awk -v k="$k" -v f="$fps" 'BEGIN { printf "%.3f", (k + 1) / f }')
+  # The (k+1) last frames of the left clip are the ones the EV clip repeats; stop at the earliest of their dts.
+  outp=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time,dts_time -of compact -- "$left" 2>/dev/null \
+    | awk -F'|' '{
+        p = $2; d = $3
+        sub(/pts_time=/, "", p); sub(/dts_time=/, "", d)
+        if (d == "N/A" || d == "") d = p
+        print p, d
+      }' \
+    | sort -g -r -k1,1 | head -n $(( k + 1 )) \
+    | awk 'NR == 1 { m = $2 } { if ($2 + 0 < m + 0) m = $2 } END { if (NR) printf "%.6f", m }')
+  rm -rf -- "$work"
+  [[ -n "$outp" ]] || return 0
+  printf '%s %s\n' "$trim" "$outp"
+}
+
+# Look at every clip that follows an EV clip start and remember the overlap (once per pair).
+dashcam_overlap_prepare() {
+  local -a files=("$@")
+  local i left right key res
+  [[ "$PGM_DASHCAM_EV_OVERLAP_TRIM" == 1 ]] || return 0
+  group_is_dashcam "${files[@]}" || return 0
+  for (( i = 0; i < ${#files[@]} - 1; i++ )); do
+    left="${files[$i]}"
+    right="${files[$((i + 1))]}"
+    [[ "${right##*/}" == EV* ]] || continue
+    key="${left}|${right}"
+    [[ -n "${PGM_DASHCAM_OVERLAP_CACHE[$key]+x}" ]] && continue
+    echo "$(pgm_ts) 70mai: comparing the end of ${left##*/} with the start of ${right##*/} (repeated seconds) …"
+    res=$(dashcam_overlap_detect "$left" "$right" 2>/dev/null) || res=""
+    if [[ -n "$res" ]]; then
+      PGM_DASHCAM_OVERLAP_CACHE[$key]="$res"
+      echo "$(pgm_ts)   ${right##*/} starts ${res%% *} s before ${left##*/} ends (same picture). ${left##*/} is cut ${res%% *} s earlier so the join is continuous."
+    else
+      PGM_DASHCAM_OVERLAP_CACHE[$key]=0
+      echo "$(pgm_ts)   No repeated picture found; joining as is."
+    fi
+  done
+}
+
+# Seconds cut from the end of $1 when $2 follows it (0 when none).
+dashcam_overlap_trim_for_pair() {
+  local key="${1}|${2}" v
+  v="${PGM_DASHCAM_OVERLAP_CACHE[$key]:-0}"
+  [[ "$v" == 0 ]] && { printf '0\n'; return 0; }
+  printf '%s\n' "${v%% *}"
+}
+
+# Concat outpoint for $1 when $2 follows it (empty when the whole clip is kept).
+dashcam_overlap_outpoint_for_pair() {
+  local key="${1}|${2}" v
+  v="${PGM_DASHCAM_OVERLAP_CACHE[$key]:-0}"
+  [[ "$v" == 0 ]] && return 0
+  printf '%s\n' "${v#* }"
+}
+
+dashcam_group_has_overlap_trim() {
+  local -a files=("$@")
+  local i key v
+  for (( i = 0; i < ${#files[@]} - 1; i++ )); do
+    key="${files[$i]}|${files[$((i + 1))]}"
+    v="${PGM_DASHCAM_OVERLAP_CACHE[$key]:-0}"
+    [[ "$v" != 0 ]] && return 0
+  done
+  return 1
 }
 
 # Merged MP4 path → GPX path (same stem, .gpx), written beside the merged file.
@@ -9709,6 +9871,7 @@ run_merge_group() {
     echo "$(pgm_ts) Temp dir: not used, writing in this directory"
     echo "$(pgm_ts) Merging ${#files[@]} chapter(s) → ${output_file}"
   fi
+  dashcam_overlap_prepare "${files[@]}"
   trap video_merge_ctrl_c INT
   pgm_processing_begin
   concat_files=("${files[@]}")
@@ -9726,7 +9889,7 @@ run_merge_group() {
     fi
     norm_dir="${PGM_NORMALIZE_WORK_DIR:-}"
   fi
-  if group_prefers_ffmpeg_concat "${files[@]}" || (( needs_norm )); then
+  if group_prefers_ffmpeg_concat "${files[@]}" || (( needs_norm )) || dashcam_group_has_overlap_trim "${files[@]}"; then
     pgm_ffmpeg_concat_copy_files "$write_path" "${concat_files[@]}"
     rc=$?
   else
