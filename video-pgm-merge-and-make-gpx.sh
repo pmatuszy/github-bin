@@ -1,4 +1,6 @@
 #!/bin/bash
+# v. 20261201.145800 - run summary: 70mai journey table (front/back, duration, gap to next journey in d h m s)
+# v. 20261201.144000 - standalone gap for 70mai skips the other camera (front is not the next of back)
 # v. 20261201.143000 - small-gap chain skips 70mai NO*/EV* so front and back stay in separate journeys
 # v. 20261122.205000 - small start+duration gap → merge candidate (any Contour-parseable labels; fallback for other clips)
 # v. 20261122.204500 - Contour-style chain also for rename labelled clips (e.g. _-_kgp_-_…); same label + start+duration
@@ -155,6 +157,8 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.155 - Run summary lists 70mai journeys: one row per overlapping front/back span with start, end, duration (span when both cameras, else "front only" / "back only" length), Front and Back True/False, and the gap to the next journey as fixed d h m s columns.
+# 2026.12.01 - v. 0.15.154 - Standalone gap list: a 70mai NO*/EV* clip names the next file from the same camera. Front and back share a start time, so time order was showing …720B's next as …720F (about -30s) even though they are not a chain.
 # 2026.12.01 - v. 0.15.153 - Small-gap chaining no longer takes 70mai NO*/EV* clips. Front N ends as back N+1 starts, so the generic time sort was pairing …F with the next …B and then refusing the merge (2592x1944 vs 1920x1080). Those clips stay singles until the dashcam journey pass, which keeps each camera letter together.
 # 2026.11.19 - v. 0.15.152 - ffmpeg concat copy shows one updating progress line (bar, %, time, speed,
 #   ETA, arrival time) prefixed "file N of M" like the timelapse; replaces the raw ffmpeg stats line.
@@ -1816,6 +1820,7 @@ pgm_record_script_start() {
   # Groups that chained by time/name but were not merged (mixed codecs / layout).
   PGM_RUN_CODEC_SKIP_GROUPS=0
   PGM_SHORT_CLIP_NOTES=()
+  PGM_RUN_DASHCAM_SPANS=()
 }
 
 pgm_processing_begin() {
@@ -1880,6 +1885,7 @@ print_pgm_timing_summary() {
   fi
   echo
   dashcam_print_short_clip_run_summary
+  dashcam_print_journey_run_summary
   echo "--- Timing ---"
   pgm_summary_kv "Started" "$(pgm_format_wall_clock "${PGM_SCRIPT_START_NS}")"
   pgm_summary_kv "Finished" "$(date '+%Y.%m.%d %H:%M:%S')"
@@ -1907,6 +1913,9 @@ pgm_note_processed_group() {
   if [[ -f "$output" ]]; then
     sz=$(file_size_bytes "$output")
     PGM_RUN_OUTPUT_BYTES=$(( ${PGM_RUN_OUTPUT_BYTES:-0} + sz ))
+  fi
+  if group_is_dashcam "$@"; then
+    dashcam_note_journey_span "$@"
   fi
 }
 
@@ -7594,6 +7603,79 @@ dashcam_print_short_clip_run_summary() {
   echo
 }
 
+# One 70mai merge finished: remember its camera and time span (first clip start … last clip end).
+dashcam_note_journey_span() {
+  local -a files=("$@")
+  local f s e dur cam="" span_s="" span_e=""
+  for f in "${files[@]}"; do
+    dashcam_parse_basename "${f##*/}" || return 0
+    cam="$DASHCAM_CAM"
+    s=$(gopro_datetime_to_epoch "$DASHCAM_DATE" "$DASHCAM_TIME" 2>/dev/null) || return 0
+    dur=$(ffprobe_duration_seconds "$f" 2>/dev/null) || dur=0
+    [[ -n "$dur" ]] || dur=0
+    e=$(awk -v s="$s" -v d="$dur" 'BEGIN { printf "%d", s + d + 0.5 }')
+    if [[ -z "$span_s" ]] || (( s < span_s )); then span_s=$s; fi
+    if [[ -z "$span_e" ]] || (( e > span_e )); then span_e=$e; fi
+  done
+  [[ -n "$span_s" ]] || return 0
+  PGM_RUN_DASHCAM_SPANS+=("${span_s}"$'\t'"${span_e}"$'\t'"${cam}")
+}
+
+# Fixed-width gap in days, hours, minutes, seconds (one column per unit, e.g. " 0d  1h 23m 17s").
+dashcam_gap_dhms() {
+  local g="$1"
+  if (( g < 0 )); then g=0; fi
+  printf '%2dd %2dh %2dm %2ds' $(( g / 86400 )) $(( (g % 86400) / 3600 )) $(( (g % 3600) / 60 )) $(( g % 60 ))
+}
+
+# Run summary: one row per 70mai journey. Front and back spans that overlap in time are one journey.
+dashcam_print_journey_run_summary() {
+  local line s e cam k n=0 has_f has_b dur_txt gap_txt
+  local -a sorted=() jS=() jE=() fS=() fE=() bS=() bE=()
+  (( ${#PGM_RUN_DASHCAM_SPANS[@]} )) || return 0
+  mapfile -t sorted < <(printf '%s\n' "${PGM_RUN_DASHCAM_SPANS[@]}" | sort -t $'\t' -k1,1n)
+  for line in "${sorted[@]}"; do
+    IFS=$'\t' read -r s e cam <<< "$line"
+    if (( n == 0 || s >= jE[n-1] )); then
+      jS[n]=$s; jE[n]=$e; fS[n]=-1; fE[n]=-1; bS[n]=-1; bE[n]=-1
+      n=$(( n + 1 ))
+    fi
+    k=$(( n - 1 ))
+    if (( e > jE[k] )); then jE[k]=$e; fi
+    if [[ "$cam" == F ]]; then
+      if (( fS[k] < 0 || s < fS[k] )); then fS[k]=$s; fi
+      if (( fE[k] < 0 || e > fE[k] )); then fE[k]=$e; fi
+    else
+      if (( bS[k] < 0 || s < bS[k] )); then bS[k]=$s; fi
+      if (( bE[k] < 0 || e > bE[k] )); then bE[k]=$e; fi
+    fi
+  done
+  echo "  70mai journeys this run (front and back that overlap in time are one journey):"
+  printf '  %-19s  %-19s  %-19s  %-5s  %-5s  %s\n' \
+    "Journey start" "Journey end" "Duration" "Front" "Back" "Gap to next journey"
+  for (( k = 0; k < n; k++ )); do
+    has_f=False; has_b=False
+    if (( fS[k] >= 0 )); then has_f=True; fi
+    if (( bS[k] >= 0 )); then has_b=True; fi
+    if [[ "$has_f" == True && "$has_b" == True ]]; then
+      dur_txt=$(format_duration_sec $(( jE[k] - jS[k] )))
+    elif [[ "$has_f" == True ]]; then
+      dur_txt="front only $(format_duration_sec $(( fE[k] - fS[k] )))"
+    else
+      dur_txt="back only $(format_duration_sec $(( bE[k] - bS[k] )))"
+    fi
+    if (( k + 1 < n )); then
+      gap_txt=$(dashcam_gap_dhms $(( jS[k+1] - jE[k] )))
+    else
+      gap_txt="—"
+    fi
+    printf '  %-19s  %-19s  %-19s  %-5s  %-5s  %s\n' \
+      "$(pgm_format_wall_clock "${jS[k]}")" "$(pgm_format_wall_clock "${jE[k]}")" \
+      "$dur_txt" "$has_f" "$has_b" "$gap_txt"
+  done
+  echo
+}
+
 # Windows file for awk: one "start_epoch duration" line per clip. Duration 0 means
 # the last-clip fallback (start through start+75 s).
 dashcam_write_clip_windows_file() {
@@ -8522,13 +8604,29 @@ print_group_plan() {
       (( ${#base} > sa_w )) && sa_w=${#base}
     done
     # Pass 1: gap text and next name per clip (so the "(next)" column can be aligned).
-    local -a sa_gap_txts=() sa_next_names=() sa_gap_secs=()
-    local sa_gw=0 sa_dw=1 sa_abs sa_i
+    local -a sa_gap_txts=() sa_next_names=() sa_gap_secs=() sa_dashcam=()
+    local sa_gw=0 sa_dw=1 sa_abs sa_i sa_j sa_cam
     for f in "${sa_files[@]}"; do
       sa_next=""
+      sa_cam=""
+      # Front and back of one 70mai moment share a start time (B sorts before F).
+      # The neighbour that matters is the next clip from the same camera.
+      if dashcam_parse_basename "${f##*/}"; then
+        sa_cam="$DASHCAM_CAM"
+      fi
+      sa_dashcam+=("$([[ -n "$sa_cam" ]] && echo 1 || echo 0)")
       for (( sa_idx = 0; sa_idx < ${#sa_sorted[@]}; sa_idx++ )); do
         if [[ "${sa_sorted[sa_idx]}" == "$f" ]]; then
-          sa_next="${sa_sorted[sa_idx + 1]:-}"
+          if [[ -n "$sa_cam" ]]; then
+            for (( sa_j = sa_idx + 1; sa_j < ${#sa_sorted[@]}; sa_j++ )); do
+              dashcam_parse_basename "${sa_sorted[sa_j]##*/}" || continue
+              [[ "$DASHCAM_CAM" == "$sa_cam" ]] || continue
+              sa_next="${sa_sorted[sa_j]}"
+              break
+            done
+          else
+            sa_next="${sa_sorted[sa_idx + 1]:-}"
+          fi
           break
         fi
       done
@@ -8546,7 +8644,11 @@ print_group_plan() {
     done
     for (( sa_i = 0; sa_i < ${#sa_files[@]}; sa_i++ )); do
       if [[ -z "${sa_next_names[sa_i]}" ]]; then
-        sa_gap_txt="no later clip in this folder"
+        if [[ "${sa_dashcam[sa_i]}" == 1 ]]; then
+          sa_gap_txt="no later same-camera clip"
+        else
+          sa_gap_txt="no later clip in this folder"
+        fi
       elif [[ -n "${sa_gap_secs[sa_i]}" ]]; then
         sa_gap_txt="gap to next: $(pgm_gap_cols "${sa_gap_secs[sa_i]}" "$sa_dw")"
         (( ${#sa_gap_txt} > sa_gw )) && sa_gw=${#sa_gap_txt}
@@ -8571,7 +8673,7 @@ print_group_plan() {
         printf '%-*s   %s\n' "$sa_w" "$base" "${sa_gap_txts[sa_i]}"
       fi
     done
-    echo "      Gap (days d, hours h, minutes m, seconds s) = start of the next clip minus the end of this clip; a leading - means they overlap. Clips chain when the gap is within ${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12} s (up to ${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45} s is offered for review)."
+    echo "      Gap (days d, hours h, minutes m, seconds s) = start of the next clip minus the end of this clip; a leading - means they overlap. Clips chain when the gap is within ${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12} s (up to ${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45} s is offered for review). For 70mai NO*/EV*, the next clip is the next file from the same camera; front and back are not neighbours."
     echo
   fi
   print_orphan_concat_section "${all_mp4[@]}"
