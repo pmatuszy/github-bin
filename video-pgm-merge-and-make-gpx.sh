@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.151000 - 70mai: merged journey files (…_FrontCam_concat.mp4) join new clips of the same camera; journey table moved into the plan (before the GPX question)
 # v. 20261201.150500 - 70mai: clips already inside an existing same-camera merge are left out of new journeys (listed in the plan)
 # v. 20261201.145800 - run summary: 70mai journey table (front/back, duration, gap to next journey in d h m s)
 # v. 20261201.144000 - standalone gap for 70mai skips the other camera (front is not the next of back)
@@ -158,6 +159,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.157 - 70mai: an existing merge (…_START-END_…_FrontCam|BackCam_concat.mp4) is a journey piece. New clips of that camera join it when they start within the usual gap after its end, so a later merge continues the journey (the old merge is offered for deletion like any input). The journey table is printed in the plan, before the GPX question; the end-of-run copy is removed.
 # 2026.12.01 - v. 0.15.156 - 70mai: a NO*/EV* clip whose start falls inside an existing same-camera merge (…_FrontCam_concat.mp4 or …_BackCam_concat.mp4) is left out of new journeys, so it is not merged twice. The plan lists those clips and the merge they are in.
 # 2026.12.01 - v. 0.15.155 - Run summary lists 70mai journeys: one row per overlapping front/back span with start, end, duration (span when both cameras, else "front only" / "back only" length), Front and Back True/False, and the gap to the next journey as fixed d h m s columns.
 # 2026.12.01 - v. 0.15.154 - Standalone gap list: a 70mai NO*/EV* clip names the next file from the same camera. Front and back share a start time, so time order was showing …720B's next as …720F (about -30s) even though they are not a chain.
@@ -1822,7 +1824,6 @@ pgm_record_script_start() {
   # Groups that chained by time/name but were not merged (mixed codecs / layout).
   PGM_RUN_CODEC_SKIP_GROUPS=0
   PGM_SHORT_CLIP_NOTES=()
-  PGM_RUN_DASHCAM_SPANS=()
   PGM_DASHCAM_COVERED_NOTES=()
 }
 
@@ -1888,7 +1889,6 @@ print_pgm_timing_summary() {
   fi
   echo
   dashcam_print_short_clip_run_summary
-  dashcam_print_journey_run_summary
   echo "--- Timing ---"
   pgm_summary_kv "Started" "$(pgm_format_wall_clock "${PGM_SCRIPT_START_NS}")"
   pgm_summary_kv "Finished" "$(date '+%Y.%m.%d %H:%M:%S')"
@@ -1916,9 +1916,6 @@ pgm_note_processed_group() {
   if [[ -f "$output" ]]; then
     sz=$(file_size_bytes "$output")
     PGM_RUN_OUTPUT_BYTES=$(( ${PGM_RUN_OUTPUT_BYTES:-0} + sz ))
-  fi
-  if group_is_dashcam "$@"; then
-    dashcam_note_journey_span "$@"
   fi
 }
 
@@ -3346,6 +3343,9 @@ print_orphan_concat_section() {
   for f in "${all_mp4[@]}"; do
     base="${f##*/}"
     is_concat_output_basename "$base" || continue
+    if dashcam_piece_is_chained "$f"; then
+      continue
+    fi
     if concat_parse_dashcam_output "$base"; then
       found=$(count_dashcam_chapters_in_window \
         "$CONCAT_DASH_START" "$CONCAT_DASH_END" "$CONCAT_DASH_LETTER" "${all_mp4[@]}")
@@ -6966,12 +6966,31 @@ dashcam_parse_basename() {
   DASHCAM_TIME=""
   DASHCAM_SEQ=""
   DASHCAM_CAM=""
+  DASHCAM_END_DATE=""
+  DASHCAM_END_TIME=""
+  if [[ "$base" =~ ^([0-9]{8})_([0-9]{6})-([0-9]{8})_([0-9]{6})_-_-_.*_(FrontCam|BackCam)_concat\.[mM][pP]4$ ]]; then
+    # Merged journey file: start = first clip, end = start of its last clip (same as the name of a new merge).
+    DASHCAM_KIND=PIECE
+    DASHCAM_DATE="${BASH_REMATCH[1]}"
+    DASHCAM_TIME="${BASH_REMATCH[2]}"
+    DASHCAM_END_DATE="${BASH_REMATCH[3]}"
+    DASHCAM_END_TIME="${BASH_REMATCH[4]}"
+    DASHCAM_SEQ=0
+    if [[ "${BASH_REMATCH[5]}" == FrontCam ]]; then
+      DASHCAM_CAM=F
+    else
+      DASHCAM_CAM=B
+    fi
+    return 0
+  fi
   if [[ "$base" =~ ^(NO|EV)([0-9]{8})-([0-9]{6})-([0-9]{6})([A-Za-z])\.[mM][pP]4$ ]]; then
     DASHCAM_KIND="${BASH_REMATCH[1]}"
     DASHCAM_DATE="${BASH_REMATCH[2]}"
     DASHCAM_TIME="${BASH_REMATCH[3]}"
     DASHCAM_SEQ=$((10#${BASH_REMATCH[4]}))
     DASHCAM_CAM=$(printf '%s' "${BASH_REMATCH[5]}" | tr '[:lower:]' '[:upper:]')
+    DASHCAM_END_DATE="$DASHCAM_DATE"
+    DASHCAM_END_TIME="$DASHCAM_TIME"
     return 0
   fi
   return 1
@@ -7027,8 +7046,8 @@ dashcam_group_output_file() {
   start_time="$DASHCAM_TIME"
   cam="$DASHCAM_CAM"
   dashcam_parse_basename "${files[-1]##*/}" || return 1
-  end_date="$DASHCAM_DATE"
-  end_time="$DASHCAM_TIME"
+  end_date="$DASHCAM_END_DATE"
+  end_time="$DASHCAM_END_TIME"
   label=$(dashcam_label)
   place=$(dashcam_camera_place "$cam")
   printf '%s_%s-%s_%s_-_-_%s_%s_concat.mp4\n' \
@@ -7045,8 +7064,8 @@ dashcam_group_output_file_legacy() {
   start_time="$DASHCAM_TIME"
   cam="$DASHCAM_CAM"
   dashcam_parse_basename "${files[-1]##*/}" || return 1
-  end_date="$DASHCAM_DATE"
-  end_time="$DASHCAM_TIME"
+  end_date="$DASHCAM_END_DATE"
+  end_time="$DASHCAM_END_TIME"
   label=$(dashcam_label)
   place=$(dashcam_camera_place "$cam")
   printf '%s-%s_%s-%s_%s_%s_concat.mp4\n' \
@@ -7606,8 +7625,9 @@ dashcam_print_short_clip_run_summary() {
   echo
 }
 
-# One 70mai merge finished: remember its camera and time span (first clip start … last clip end).
-dashcam_note_journey_span() {
+# One 70mai group as a span line for the journey table: start<TAB>end<TAB>camera
+# (first clip start … last clip start plus its length).
+dashcam_group_span_line() {
   local -a files=("$@")
   local f s e dur cam="" span_s="" span_e=""
   for f in "${files[@]}"; do
@@ -7621,7 +7641,7 @@ dashcam_note_journey_span() {
     if [[ -z "$span_e" ]] || (( e > span_e )); then span_e=$e; fi
   done
   [[ -n "$span_s" ]] || return 0
-  PGM_RUN_DASHCAM_SPANS+=("${span_s}"$'\t'"${span_e}"$'\t'"${cam}")
+  printf '%s\t%s\t%s\n' "$span_s" "$span_e" "$cam"
 }
 
 # Fixed-width gap in days, hours, minutes, seconds (one column per unit, e.g. " 0d  1h 23m 17s").
@@ -7631,12 +7651,15 @@ dashcam_gap_dhms() {
   printf '%2dd %2dh %2dm %2ds' $(( g / 86400 )) $(( (g % 86400) / 3600 )) $(( (g % 3600) / 60 )) $(( g % 60 ))
 }
 
-# Run summary: one row per 70mai journey. Front and back spans that overlap in time are one journey.
-dashcam_print_journey_run_summary() {
+# Journey table: one row per 70mai journey. Front and back spans that overlap in time are one journey.
+# $1 = name of an array of span lines (start<TAB>end<TAB>camera); $2 = title line.
+dashcam_print_journey_table() {
+  local -n _spans=$1
+  local title="$2"
   local line s e cam k n=0 has_f has_b dur_txt gap_txt
   local -a sorted=() jS=() jE=() fS=() fE=() bS=() bE=()
-  (( ${#PGM_RUN_DASHCAM_SPANS[@]} )) || return 0
-  mapfile -t sorted < <(printf '%s\n' "${PGM_RUN_DASHCAM_SPANS[@]}" | sort -t $'\t' -k1,1n)
+  (( ${#_spans[@]} )) || return 0
+  mapfile -t sorted < <(printf '%s\n' "${_spans[@]}" | sort -t $'\t' -k1,1n)
   for line in "${sorted[@]}"; do
     IFS=$'\t' read -r s e cam <<< "$line"
     if (( n == 0 || s >= jE[n-1] )); then
@@ -7653,7 +7676,7 @@ dashcam_print_journey_run_summary() {
       if (( bE[k] < 0 || e > bE[k] )); then bE[k]=$e; fi
     fi
   done
-  echo "  70mai journeys this run (front and back that overlap in time are one journey):"
+  echo "  $title"
   printf '  %-19s  %-19s  %-19s  %-5s  %-5s  %s\n' \
     "Journey start" "Journey end" "Duration" "Front" "Back" "Gap to next journey"
   for (( k = 0; k < n; k++ )); do
@@ -8164,6 +8187,10 @@ dashcam_filter_already_merged() {
       kept+=("$f")
       continue
     fi
+    if [[ "$DASHCAM_KIND" == PIECE ]]; then
+      kept+=("$f")
+      continue
+    fi
     cam="$DASHCAM_CAM"
     epoch=$(gopro_datetime_to_epoch "$DASHCAM_DATE" "$DASHCAM_TIME" 2>/dev/null) || {
       kept+=("$f")
@@ -8186,6 +8213,38 @@ dashcam_filter_already_merged() {
   _list=("${kept[@]}")
 }
 
+# True when a basename is a merged 70mai journey file (see dashcam_parse_basename).
+dashcam_is_piece_name() {
+  dashcam_parse_basename "$1" && [[ "$DASHCAM_KIND" == PIECE ]]
+}
+
+# End of a clip or merged file: start epoch plus playback length (ffprobe).
+dashcam_end_epoch_of() {
+  local f="$1" s="$2" d
+  d=$(ffprobe_duration_seconds "$f" 2>/dev/null) || return 1
+  [[ -n "$d" ]] || return 1
+  awk -v s="$s" -v d="$d" 'BEGIN { printf "%d", s + d + 0.5 }'
+}
+
+# A merged journey file joins the next file of its camera when that file starts 5 s before
+# to max seconds after the previous file ends (the old start-to-start rule does not fit a long file).
+dashcam_piece_chain_ok() {
+  local prev_f="$1" prev_s="$2" cur_s="$3" max="$4" prev_e gap
+  [[ -n "$prev_s" && -n "$cur_s" ]] || return 1
+  prev_e=$(dashcam_end_epoch_of "$prev_f" "$prev_s") || return 1
+  gap=$(( cur_s - prev_e ))
+  (( gap >= -5 && gap <= max ))
+}
+
+# Merged journey files whose clips were deleted are still listed as orphans; skip the ones chained into a plan.
+dashcam_piece_is_chained() {
+  local p
+  for p in "${PGM_DASHCAM_CHAINED_PIECES[@]+"${PGM_DASHCAM_CHAINED_PIECES[@]}"}"; do
+    [[ "$p" == "$1" ]] && return 0
+  done
+  return 1
+}
+
 # Group 70mai NO* and EV* singles into continuous journeys.
 # Same camera letter, ordered by filename time (the sequence number restarts each day).
 # Sequence +1 and a start gap of about one clip (default 50–90s) stay in one journey.
@@ -8194,7 +8253,7 @@ dashcam_filter_already_merged() {
 build_dashcam_journey_groups() {
   local -a kept=() new_groups=() keys_seen=() files=() key_files=() run=()
   local -A by_key=()
-  local blob f base key prev_seq prev_kind prev_epoch cur_seq cur_kind cur_epoch gap min_gap max_gap
+  local blob f base key prev_seq prev_kind prev_epoch cur_seq cur_kind cur_epoch gap min_gap max_gap joined rf
 
   max_gap="${PGM_DASHCAM_MAX_GAP_SEC:-90}"
   [[ "$max_gap" =~ ^[0-9]+$ ]] || max_gap=90
@@ -8211,6 +8270,18 @@ build_dashcam_journey_groups() {
       kept+=("$f")
       continue
     fi
+    key="$DASHCAM_CAM"
+    if [[ -z "${by_key[$key]+x}" ]]; then
+      by_key["$key"]="$f"
+      keys_seen+=("$key")
+    else
+      by_key["$key"]+=$'\n'"$f"
+    fi
+  done
+
+  # Merged journey files join the same camera's clips (see dashcam_piece_chain_ok).
+  for f in "${PGM_DASHCAM_PIECES[@]+"${PGM_DASHCAM_PIECES[@]}"}"; do
+    dashcam_parse_basename "${f##*/}" || continue
     key="$DASHCAM_CAM"
     if [[ -z "${by_key[$key]+x}" ]]; then
       by_key["$key"]="$f"
@@ -8257,7 +8328,15 @@ build_dashcam_journey_groups() {
       if [[ "$prev_kind" == EV || "$cur_kind" == EV ]]; then
         min_gap=1
       fi
-      if [[ -n "$gap" ]] && (( cur_seq == prev_seq + 1 && gap >= min_gap && gap <= max_gap )); then
+      joined=0
+      if [[ "$prev_kind" == PIECE || "$cur_kind" == PIECE ]]; then
+        if dashcam_piece_chain_ok "${run[-1]}" "$prev_epoch" "$cur_epoch" "$max_gap"; then
+          joined=1
+        fi
+      elif [[ -n "$gap" ]] && (( cur_seq == prev_seq + 1 && gap >= min_gap && gap <= max_gap )); then
+        joined=1
+      fi
+      if (( joined )); then
         run+=( "$f" )
         prev_seq=$cur_seq
         prev_kind=$cur_kind
@@ -8266,7 +8345,9 @@ build_dashcam_journey_groups() {
         if (( ${#run[@]} >= 2 )); then
           new_groups+=("$(printf '%s\n' "${run[@]}")")
         else
-          kept+=( "${run[@]}" )
+          for rf in "${run[@]}"; do
+            dashcam_is_piece_name "${rf##*/}" || kept+=("$rf")
+          done
         fi
         run=( "$f" )
         prev_seq=$cur_seq
@@ -8277,11 +8358,21 @@ build_dashcam_journey_groups() {
     if (( ${#run[@]} >= 2 )); then
       new_groups+=("$(printf '%s\n' "${run[@]}")")
     elif (( ${#run[@]} == 1 )); then
-      kept+=( "${run[0]}" )
+      if ! dashcam_is_piece_name "${run[0]##*/}"; then
+        kept+=( "${run[0]}" )
+      fi
     fi
   done
 
   GROUP_BLOBS=( "${kept[@]}" "${new_groups[@]}" )
+  for blob in "${new_groups[@]}"; do
+    group_files_to_array "$blob" files
+    for rf in "${files[@]}"; do
+      if dashcam_is_piece_name "${rf##*/}"; then
+        PGM_DASHCAM_CHAINED_PIECES+=("$rf")
+      fi
+    done
+  done
 }
 
 # Build merge groups: each element of GROUP_BLOBS is a newline-separated file list (sorted).
@@ -8298,6 +8389,13 @@ build_chapter_groups() {
   CONTOUR_SUSPECT_BLOBS=()
   CONTOUR_SUSPECT_NOTES=()
   dashcam_filter_already_merged sorted
+  PGM_DASHCAM_PIECES=()
+  PGM_DASHCAM_CHAINED_PIECES=()
+  for f in "${sorted[@]}"; do
+    if dashcam_is_piece_name "${f##*/}"; then
+      PGM_DASHCAM_PIECES+=("$f")
+    fi
+  done
   for f in "${sorted[@]}"; do
     base="${f##*/}"
     if is_concat_output_basename "$base"; then
@@ -8742,6 +8840,17 @@ print_group_plan() {
     echo
   fi
   print_orphan_concat_section "${all_mp4[@]}"
+  # Journey table before the summary and the GPX question: planned 70mai groups, one row per journey.
+  local -a plan_spans=()
+  local plan_line
+  for blob in "${GROUP_BLOBS[@]}"; do
+    group_files_to_array "$blob" files
+    (( ${#files[@]} >= 2 )) || continue
+    group_is_dashcam "${files[@]}" || continue
+    plan_line=$(dashcam_group_span_line "${files[@]}") || continue
+    [[ -n "$plan_line" ]] && plan_spans+=("$plan_line")
+  done
+  dashcam_print_journey_table plan_spans "70mai journeys in this plan (front and back that overlap in time are one journey):"
   local breakdown=""
   (( part_groups > 0 )) && breakdown+="${breakdown:+, }${part_groups} _part_XX"
   (( raw_gopro_groups > 0 )) && breakdown+="${breakdown:+, }${raw_gopro_groups} GoPro chapter"
