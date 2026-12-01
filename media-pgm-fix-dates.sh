@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.075500 - 70mai EV* files: offer file-name time minus 5s; [e] applies that for later EV files this run
 # v. 20261121.124500 - decide menu: [z] change batch size (extends or shortens the current decide round)
 # v. 20261121.102700 - File name date: accept leading YYYYMMDD without HHMMSS (e.g. 20150201_NVenc_….mp4 → 00:00:00)
 # v. 20261120.080900 - ask at startup whether to include subfolders (-r still includes them without asking)
@@ -37,6 +38,7 @@
 # v. 20261020.150400 - date menu: ASCII n/a so parenthetical notes share one column
 # v. 20261020.145500 - fix file / media dates when the name, filesystem, and tags disagree
 #
+# 2026.12.01 - v. 0.1.30 - 70mai event files (EV*): menu row Event -5s is the file-name stamp minus 5 seconds (becomes the oldest default). [e] queues that time for this file and every later EV* file; other names still prompt. [1] stays the unadjusted file-name time.
 # 2026.11.15 - v. 0.1.29 - SUMMARY prints Script + Version at the top (shared identity helper)
 # 2026.11.15 - v. 0.1.28 - Contour Make/Model metadata skips the duration>120s gate (short clips
 #   still Contour); --force-contour / MFD_FORCE_CONTOUR forces Contour-style names the same way
@@ -163,6 +165,11 @@ questions:
                        Contour normalize is available for this file.
   k                    Keep dates as written for this file and every late
                        file in this run (no more prompts).
+  e                    70mai event files (EV*) only: use the file-name time
+                       minus 5 seconds for this file and every later EV*
+                       file in this run. Other files are still asked.
+                       Shown only when this file is an EV* clip with a
+                       usable file-name stamp.
   b                    Begin apply now — write answers so far; ask the rest
                        of this batch later.
   z                    Change batch size (extends or shortens this decide round).
@@ -678,6 +685,12 @@ mfd_abs_diff() {
   fi
 }
 
+# 70mai event clip: EVYYYYMMDD-HHMMSS-….mp4 (normal NO* recordings are not events).
+mfd_is_70mai_event_basename() {
+  local base="${1##*/}"
+  [[ "$base" =~ ^[Ee][Vv][0-9]{8}-[0-9]{6} ]]
+}
+
 # File-name stamp → Unix epoch (local). Covers video/audio/photo common patterns.
 mfd_filename_epoch_from_basename() {
   local base="$1" d t iso e
@@ -1184,6 +1197,9 @@ mfd_verbose_print_check() {
   else
     printf '  %-18s %-21s %s\n' "Media tags" "$(mfd_disp_or_na "$media_e")" "$media_note"
   fi
+  if [[ -n "${MFD_EV_MINUS5_E:-}" ]]; then
+    printf '  %-18s %-21s %s\n' "Event -5s" "$(mfd_disp_or_na "$MFD_EV_MINUS5_E")" "(70mai EV file name minus 5s)"
+  fi
   if [[ -n "$layout" ]]; then
     echo "  Contour layout: ${layout}"
   fi
@@ -1209,7 +1225,7 @@ mfd_verbose_print_check() {
 mfd_prepare_file() {
   local f="$1"
   local name_e="" fs_e="" media_e=""
-  local i n oldest_e="" oldest_i=0 need=0 abs_diff contour_idx=-1
+  local i n oldest_e="" oldest_i=0 need=0 abs_diff contour_idx=-1 ev_e=""
   MFD_LABELS=()
   MFD_EPOCHS=()
   MFD_NOTES=()
@@ -1225,6 +1241,9 @@ mfd_prepare_file() {
   MFD_CONTOUR_LAYOUT=""
   MFD_CONTOUR_DETECT=""
   MFD_CONTOUR_MENU_IDX=-1
+  MFD_EV_MINUS5_E=""
+  MFD_EV_MENU_IDX=-1
+  MFD_KEEP_MENU_IDX=-1
   MFD_VERDICT="skip"
   MFD_CAM_MAKE=""
   MFD_CAM_MODEL=""
@@ -1331,9 +1350,22 @@ mfd_prepare_file() {
     MFD_EPOCHS+=("${MFD_CONTOUR_START_E}")
     MFD_NOTES+=("(name→start, FS→end, media→start)")
   fi
+  MFD_KEEP_MENU_IDX=${#MFD_LABELS[@]}
   MFD_LABELS+=("Keep as written")
   MFD_EPOCHS+=("")
   MFD_NOTES+=("(leave this file as it is)")
+  # 70mai EV*: file-name stamp is 5s late. Offer the adjusted time after Keep
+  # so [1] stays the raw name. It is usually the oldest, so it becomes the default.
+  if mfd_is_70mai_event_basename "$f" && [[ -n "$name_e" ]]; then
+    ev_e=$((name_e - 5))
+    if mfd_epoch_usable "$ev_e"; then
+      MFD_EV_MENU_IDX=${#MFD_LABELS[@]}
+      MFD_EV_MINUS5_E="$ev_e"
+      MFD_LABELS+=("Event -5s")
+      MFD_EPOCHS+=("$ev_e")
+      MFD_NOTES+=("(70mai EV file name minus 5s)")
+    fi
+  fi
 
   n=${#MFD_LABELS[@]}
   for (( i = 0; i < n; i++ )); do
@@ -1484,6 +1516,15 @@ mfd_decide_file() {
     return 0
   fi
 
+  # [e] rest-of-run: EV* only. Non-event files fall through and still prompt.
+  if (( ALWAYS_EV_MINUS5 )) && [[ -n "${MFD_EV_MINUS5_E:-}" ]]; then
+    mfd_print_processing "$f"
+    echo "$(mfd_ts) Queued (Event -5s, rest of run): ${f##*/}"
+    mfd_queue_epoch "$f" "$MFD_EV_MINUS5_E" "Event -5s" \
+      "$before_name" "$before_fs" "$before_media"
+    return 0
+  fi
+
   if (( DO_YES )) || (( ALWAYS_OLDEST )) || (( ! script_is_run_interactively )); then
     mfd_print_processing "$f"
     mfd_print_contour_detect_note
@@ -1525,6 +1566,10 @@ mfd_decide_file() {
     else
       echo "  Sources (oldest usable is the default)."
     fi
+    if (( MFD_EV_MENU_IDX >= 0 )); then
+      echo "  70mai event file (EV*): file-name time minus 5s is offered below."
+      echo "  That adjustment is for this file only, unless you press [e]."
+    fi
     echo "  Decisions are queued; writes run after this batch's questions."
   fi
   echo
@@ -1540,6 +1585,9 @@ mfd_decide_file() {
     if (( i + 1 == MFD_DEF )); then
       if (( i == MFD_CONTOUR_MENU_IDX )); then
         def_note="default"
+      elif (( i == MFD_EV_MENU_IDX )); then
+        def_note="oldest - default; 70mai EV file name minus 5s"
+        note=""
       else
         def_note="oldest - default"
       fi
@@ -1565,6 +1613,9 @@ mfd_decide_file() {
     echo "      Already normalized Contour files (name=start, FS=end, media=start) stay skipped."
     menu_opts+=("c|Always Contour normalize for the rest of this run")
   fi
+  if (( MFD_EV_MENU_IDX >= 0 )); then
+    menu_opts+=("e|Event -5s for the rest of this run (70mai EV files only; other files still prompt)")
+  fi
   menu_opts+=(
     "k|Keep as written for the rest of this run"
     "b|Begin apply now — write answers so far; ask remaining files later"
@@ -1572,11 +1623,14 @@ mfd_decide_file() {
     "s|Skip this file"
     "q|Quit (abandon this batch's pending writes)"
   )
+  key_list+=(a)
   if [[ -n "${MFD_CONTOUR_START_E:-}" && -n "${MFD_CONTOUR_END_E:-}" ]]; then
-    key_list+=(a c k b z s q)
-  else
-    key_list+=(a k b z s q)
+    key_list+=(c)
   fi
+  if (( MFD_EV_MENU_IDX >= 0 )); then
+    key_list+=(e)
+  fi
+  key_list+=(k b z s q)
   prompt_keys="$(mfd_keys "$MFD_DEFAULT_KEY" "${key_list[@]}")"
   prompt_extra=""
   if [[ "$MFD_DEFAULT_KEY" =~ ^[0-9]+$ ]]; then
@@ -1655,6 +1709,7 @@ mfd_decide_file() {
         ALWAYS_OLDEST=1
         ALWAYS_KEEP=0
         ALWAYS_CONTOUR_START=0
+        ALWAYS_EV_MINUS5=0
         if [[ -n "$MFD_OLDEST_E" ]]; then
           echo "$(mfd_ts) Queued (oldest usable): ${f##*/}"
           mfd_queue_epoch "$f" "$MFD_OLDEST_E" "oldest usable" \
@@ -1672,10 +1727,27 @@ mfd_decide_file() {
         ALWAYS_CONTOUR_START=1
         ALWAYS_OLDEST=0
         ALWAYS_KEEP=0
+        ALWAYS_EV_MINUS5=0
         echo "$(mfd_ts) Queued (Contour normalize): ${f##*/}"
         mfd_queue_contour "$f" "$MFD_CONTOUR_START_E" "$MFD_CONTOUR_END_E" \
           "$before_name" "$before_fs" "$before_media"
         echo "$(mfd_ts) Will Contour-normalize every later Contour file; other files still use oldest usable / prompts."
+        return 0
+        ;;
+      e)
+        if [[ -z "${MFD_EV_MINUS5_E:-}" ]]; then
+          echo "$(mfd_ts) Event -5s is not available for this file."
+          continue
+        fi
+        mfd_print_selected "e = Event -5s for the rest of this run"
+        ALWAYS_EV_MINUS5=1
+        ALWAYS_OLDEST=0
+        ALWAYS_KEEP=0
+        ALWAYS_CONTOUR_START=0
+        echo "$(mfd_ts) Queued (Event -5s): ${f##*/}"
+        mfd_queue_epoch "$f" "$MFD_EV_MINUS5_E" "Event -5s" \
+          "$before_name" "$before_fs" "$before_media"
+        echo "$(mfd_ts) Will use file-name time minus 5s for every later 70mai EV file; other files still prompt."
         return 0
         ;;
       k)
@@ -1683,6 +1755,7 @@ mfd_decide_file() {
         ALWAYS_KEEP=1
         ALWAYS_OLDEST=0
         ALWAYS_CONTOUR_START=0
+        ALWAYS_EV_MINUS5=0
         echo "$(mfd_ts) Kept as written: ${f##*/}"
         SKIPPED=$((SKIPPED + 1))
         echo "$(mfd_ts) Will keep dates as written for every later file."
@@ -1692,7 +1765,7 @@ mfd_decide_file() {
     if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= n )); then
       i=$((choice - 1))
       mfd_print_selected "${choice} = ${MFD_LABELS[i]}"
-      if (( i == n - 1 )); then
+      if (( i == MFD_KEEP_MENU_IDX )); then
         echo "$(mfd_ts) Kept as written: ${f##*/}"
         SKIPPED=$((SKIPPED + 1))
         return 0
@@ -1895,7 +1968,11 @@ FORCE_CONTOUR=0
 ALWAYS_OLDEST=0
 ALWAYS_KEEP=0
 ALWAYS_CONTOUR_START=0
+ALWAYS_EV_MINUS5=0
 MFD_CONTOUR_MENU_IDX=-1
+MFD_EV_MENU_IDX=-1
+MFD_EV_MINUS5_E=""
+MFD_KEEP_MENU_IDX=-1
 BATCH_SIZE=0
 BATCH_SIZE_CLI=""
 FIXED=0
