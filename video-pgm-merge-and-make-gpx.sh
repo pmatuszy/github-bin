@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.154500 - 70mai: consecutive clips also join when the next starts soon after a short clip ends (camera restart), not only 50–90 s after the previous start
 # v. 20261201.151000 - 70mai: merged journey files (…_FrontCam_concat.mp4) join new clips of the same camera; journey table moved into the plan (before the GPX question)
 # v. 20261201.150500 - 70mai: clips already inside an existing same-camera merge are left out of new journeys (listed in the plan)
 # v. 20261201.145800 - run summary: 70mai journey table (front/back, duration, gap to next journey in d h m s)
@@ -159,6 +160,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.158 - 70mai: a short clip (camera restart) no longer splits a journey. When the start-to-start gap is under 50 s, consecutive clips still join if the next starts 5 s before to 90 s after the previous clip ends.
 # 2026.12.01 - v. 0.15.157 - 70mai: an existing merge (…_START-END_…_FrontCam|BackCam_concat.mp4) is a journey piece. New clips of that camera join it when they start within the usual gap after its end, so a later merge continues the journey (the old merge is offered for deletion like any input). The journey table is printed in the plan, before the GPX question; the end-of-run copy is removed.
 # 2026.12.01 - v. 0.15.156 - 70mai: a NO*/EV* clip whose start falls inside an existing same-camera merge (…_FrontCam_concat.mp4 or …_BackCam_concat.mp4) is left out of new journeys, so it is not merged twice. The plan lists those clips and the merge they are in.
 # 2026.12.01 - v. 0.15.155 - Run summary lists 70mai journeys: one row per overlapping front/back span with start, end, duration (span when both cameras, else "front only" / "back only" length), Front and Back True/False, and the gap to the next journey as fixed d h m s columns.
@@ -8334,6 +8336,9 @@ build_dashcam_journey_groups() {
           joined=1
         fi
       elif [[ -n "$gap" ]] && (( cur_seq == prev_seq + 1 && gap >= min_gap && gap <= max_gap )); then
+        joined=1
+      elif (( cur_seq == prev_seq + 1 )) && dashcam_piece_chain_ok "${run[-1]}" "$prev_epoch" "$cur_epoch" "$max_gap"; then
+        # Short clip (camera restart): the start-to-start gap is small, but the next clip starts soon after this one ends.
         joined=1
       fi
       if (( joined )); then
