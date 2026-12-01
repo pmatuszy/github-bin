@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.191809 - 70mai GPX offer: say Wrote/Did not write from the real result, not "Created" after a no-points miss
 # v. 20261201.190232 - 70mai GPX: fix truncated awk heapsort line (best = r) that aborted GPX creation
 # v. 20261201.163305 - 70mai: pre-merge join preview cuts the left clip where the EV clip begins, same as the merge
 # v. 20261201.152459 - 70mai: an EV clip that repeats the end of the previous clip (camera pre-roll) is joined without the repeated seconds
@@ -164,6 +165,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.162 - 70mai GPX offer: after [G]//[e], the closing line follows what was written (Wrote / Did not write). "no points in this journey" is a failed write, not a success that then said "Created only the GPX files".
 # 2026.12.01 - v. 0.15.161 - 70mai GPX: the heapsort in the GPS awk had a truncated line ("best ="), so creating a missing .gpx failed with an awk syntax error. Restored "best = r".
 # 2026.12.01 - v. 0.15.160 - 70mai: the pre-merge join preview ([1] preview joins) uses the same cut as the merge, so a join with an EV clip no longer jumps back in the preview.
 # 2026.12.01 - v. 0.15.159 - 70mai: an EV clip starts with seconds the previous clip already holds (the picture jumped back at the join). Before the merge the last frame of the previous clip is looked up among the first frames of the EV clip; when found, the previous clip is cut at the frame where the EV clip begins and the group is joined with ffmpeg concat (stream copy). The seam times and the progress total account for the cut. Off with PGM_DASHCAM_EV_OVERLAP_TRIM=0.
@@ -8106,7 +8108,7 @@ dashcam_write_gpx_span() {
   if [[ ! "$nlog" =~ ^[0-9]+$ ]] || (( nlog < 1 )) || [[ ! -s "$tmp" ]]; then
     rm -f -- "$tmp"
     echo "$(pgm_ts) GPS: no points in this journey — did not write ${gpx##*/}"
-    return 0
+    return 1
   fi
   if mv -f -- "$tmp" "$gpx"; then
     echo "$(pgm_ts) GPS: wrote ${nlog} points → ${gpx}"
@@ -10621,7 +10623,7 @@ dashcam_offer_gpx_only() {
   local -n _skip=$1
   shift
   local -a all=("$@")
-  local f base gpx found n i choice have_logs any_clips
+  local f base gpx found n i choice have_logs any_clips wrote=0 failed=0 asked=0
   local -a gpx_outs=() has_clips=() uncovered=()
   DASHCAM_OFFER_SAID=0
   have_logs=0
@@ -10682,14 +10684,36 @@ dashcam_offer_gpx_only() {
   fi
   case "$choice" in
     g)
+      wrote=0
+      failed=0
       for i in "${!gpx_outs[@]}"; do
-        dashcam_write_gpx_from_concat "${gpx_outs[$i]}"
+        if dashcam_write_gpx_from_concat "${gpx_outs[$i]}"; then
+          wrote=$(( wrote + 1 ))
+        else
+          failed=$(( failed + 1 ))
+        fi
         _skip["${gpx_outs[$i]##*/}"]=1
       done
-      echo "$(pgm_ts) Created only the GPX files. The merged videos were kept."
+      if (( wrote > 0 && failed == 0 )); then
+        if (( wrote == 1 )); then
+          echo "$(pgm_ts) Wrote 1 GPX file. The merged video was kept."
+        else
+          echo "$(pgm_ts) Wrote ${wrote} GPX files. The merged videos were kept."
+        fi
+      elif (( wrote == 0 )); then
+        if (( n == 1 )); then
+          echo "$(pgm_ts) Did not write a GPX. The merged video was kept."
+        else
+          echo "$(pgm_ts) Did not write any GPX. The merged videos were kept."
+        fi
+      else
+        echo "$(pgm_ts) Wrote ${wrote} of ${n} GPX file(s). The merged videos were kept."
+      fi
       ;;
     e)
       any_clips=0
+      wrote=0
+      asked=0
       for i in "${!gpx_outs[@]}"; do
         if (( has_clips[i] )); then
           any_clips=1
@@ -10705,7 +10729,10 @@ dashcam_offer_gpx_only() {
           "q|Quit"
         case "$REPLY" in
           y)
-            dashcam_write_gpx_from_concat "${gpx_outs[$i]}"
+            asked=$(( asked + 1 ))
+            if dashcam_write_gpx_from_concat "${gpx_outs[$i]}"; then
+              wrote=$(( wrote + 1 ))
+            fi
             _skip["${gpx_outs[$i]##*/}"]=1
             ;;
           n)
@@ -10718,6 +10745,15 @@ dashcam_offer_gpx_only() {
             ;;
         esac
       done
+      if (( asked > 0 )); then
+        if (( wrote == asked )); then
+          echo "$(pgm_ts) Wrote ${wrote} GPX file(s) for the files you chose. The merged videos were kept."
+        elif (( wrote == 0 )); then
+          echo "$(pgm_ts) Did not write a GPX for the files you chose. The merged videos were kept."
+        else
+          echo "$(pgm_ts) Wrote ${wrote} of ${asked} GPX file(s) for the files you chose. The merged videos were kept."
+        fi
+      fi
       if (( any_clips )); then
         echo "$(pgm_ts) Each file that still has its clips will be asked about."
       fi
