@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.214200 - 70mai: dual-hole join uses 2 s (not 60 s align); standalone list marks when next is already in a merge group
 # v. 20261201.213030 - chapter plan: drop the triple per-file "Chapter plan" counter; 70mai grouping uses its own phase
 # v. 20261201.212425 - 70mai: split a journey only when front and back both have a hole near the same time
 # v. 20261201.212256 - 70mai: a short clip with a real hole (≥8 s) starts a new journey; front/back pairs list by start time
@@ -174,6 +175,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.172 - 70mai: when testing whether the next clip is the first after a dual hole, use a 2 s window — not PGM_DASHCAM_DUAL_HOLE_ALIGN_SEC (60 s). The wide window was for matching front to back holes only; reusing it at join time left many 0 s-gap clips as standalones. Standalone list notes when the next same-camera file is already in a merge group; legend clarifies 70mai needs sequence +1 / start gap, not Contour’s ≤12 s rule.
 # 2026.12.01 - v. 0.15.171 - Chapter plan no longer runs three per-file "Chapter plan" counters (find merges / skip covered / collect pieces). Those passes are quiet; 70mai grouping uses phase "70mai journeys". Media tags still advance by 12 (exiftool batch size).
 # 2026.12.01 - v. 0.15.170 - 70mai: a journey splits at a hole only when front and back both show one near the same time (PGM_DASHCAM_DUAL_HOLE_SEC, default 10 s). A hole on one camera alone stays in the same journey (glitch). Refines v. 0.15.169.
 # 2026.12.01 - v. 0.15.169 - 70mai: a short clip with a real hole after it (≥ PGM_DASHCAM_SHORT_HOLE_SEC, default 8 s) starts a new journey. Front and back that share that hole both split and are listed next to each other by start time. Only a tinier hole (camera restart) keeps one journey. Refines v. 0.15.158, which had allowed up to 90 s after the clip end.
@@ -8590,15 +8592,19 @@ dashcam_dual_hole_split_epochs() {
   done
 }
 
-# True when cur_start is near a dual front/back hole split epoch.
+# True when cur_start is the clip that begins right after a dual front/back hole.
+# Use a tight tolerance (a few seconds): dual epochs are those next-start times.
+# Do not use the front/back matching window here — that wrongly split the following
+# minute of clips (0 s gaps) into standalones.
 dashcam_is_dual_hole_split() {
-  local cur_s="$1" align="$2"
+  local cur_s="$1" tol="$2"
   shift 2
   local e
-  [[ -n "$cur_s" ]] || return 1
+  [[ -n "$cur_s" && "$cur_s" =~ ^[0-9]+$ ]] || return 1
+  [[ "$tol" =~ ^[0-9]+$ ]] || tol=2
   for e in "$@"; do
     [[ "$e" =~ ^[0-9]+$ ]] || continue
-    if (( cur_s >= e - align && cur_s <= e + align )); then
+    if (( cur_s >= e - tol && cur_s <= e + tol )); then
       return 0
     fi
   done
@@ -8733,8 +8739,10 @@ build_dashcam_journey_groups() {
         # Short clip / one-camera glitch: keep going unless front and back both gap here.
         joined=1
       fi
+      # Only the first clip after a dual hole splits (tol 2 s). dual_align is for
+      # matching front to back when building dual_split_epochs, not for this test.
       if (( joined )) && [[ -n "$cur_epoch" ]] \
-        && dashcam_is_dual_hole_split "$cur_epoch" "$dual_align" "${dual_split_epochs[@]+"${dual_split_epochs[@]}"}"; then
+        && dashcam_is_dual_hole_split "$cur_epoch" 2 "${dual_split_epochs[@]+"${dual_split_epochs[@]}"}"; then
         joined=0
       fi
       if (( joined )); then
@@ -9189,8 +9197,11 @@ print_group_plan() {
       (( ${#base} > sa_w )) && sa_w=${#base}
     done
     # Pass 1: gap text and next name per clip (so the "(next)" column can be aligned).
-    local -a sa_gap_txts=() sa_next_names=() sa_gap_secs=() sa_dashcam=()
-    local sa_gw=0 sa_dw=1 sa_abs sa_i sa_j sa_cam
+    local -a sa_gap_txts=() sa_next_names=() sa_gap_secs=() sa_dashcam=() sa_next_in_group=()
+    local sa_gw=0 sa_dw=1 sa_abs sa_i sa_j sa_cam sa_standalone_set=$'\n'
+    for f in "${sa_files[@]}"; do
+      sa_standalone_set+="${f}"$'\n'
+    done
     for f in "${sa_files[@]}"; do
       sa_next=""
       sa_cam=""
@@ -9226,6 +9237,13 @@ print_group_plan() {
       fi
       sa_gap_secs+=("$sa_gap")
       sa_next_names+=("${sa_next##*/}")
+      if [[ -n "$sa_next" && "$sa_standalone_set" == *$'\n'"${sa_next}"$'\n'* ]]; then
+        sa_next_in_group+=(0)
+      elif [[ -n "$sa_next" ]]; then
+        sa_next_in_group+=(1)
+      else
+        sa_next_in_group+=(0)
+      fi
     done
     for (( sa_i = 0; sa_i < ${#sa_files[@]}; sa_i++ )); do
       if [[ -z "${sa_next_names[sa_i]}" ]]; then
@@ -9236,6 +9254,9 @@ print_group_plan() {
         fi
       elif [[ -n "${sa_gap_secs[sa_i]}" ]]; then
         sa_gap_txt="gap to next: $(pgm_gap_cols "${sa_gap_secs[sa_i]}" "$sa_dw")"
+        if [[ "${sa_next_in_group[sa_i]}" == 1 ]]; then
+          sa_gap_txt+=" (next is in a merge group)"
+        fi
         (( ${#sa_gap_txt} > sa_gw )) && sa_gw=${#sa_gap_txt}
       else
         sa_gap_txt="gap to next: unknown"
@@ -9259,9 +9280,10 @@ print_group_plan() {
       fi
     done
     echo "      Gap (days d, hours h, minutes m, seconds s) = start of the next clip minus the end of this clip;"
-    echo "      a leading - means they overlap. Clips chain when the gap is within ${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12} s"
+    echo "      a leading - means they overlap. Contour/small-gap chains use ≤${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12} s"
     echo "      (up to ${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45} s is offered for review)."
-    echo "      For 70mai NO*/EV*, the next clip is the next file from the same camera; front and back are not neighbours."
+    echo "      For 70mai NO*/EV*, journeys need sequence +1 and ~50–90 s between starts (not this gap alone)."
+    echo "      If the next file is already in a merge group, this standalone is only the neighbour before that group."
     echo
   fi
   print_orphan_concat_section "${all_mp4[@]}"
