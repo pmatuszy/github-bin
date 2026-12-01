@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.212256 - 70mai: a short clip with a real hole (≥8 s) starts a new journey; front/back pairs list by start time
 # v. 20261201.210724 - pre-merge join preview: [a] skip remaining joins, [s] never play join previews for the rest of this run
 # v. 20261201.193451 - run summary: gap legend prints as four short lines (not one long line)
 # v. 20261201.193108 - chapter plan: i/n progress while scanning files and building 70mai journeys
@@ -171,6 +172,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.169 - 70mai: a short clip with a real hole after it (≥ PGM_DASHCAM_SHORT_HOLE_SEC, default 8 s) starts a new journey. Front and back that share that hole both split and are listed next to each other by start time. Only a tinier hole (camera restart) keeps one journey. Refines v. 0.15.158, which had allowed up to 90 s after the clip end.
 # 2026.12.01 - v. 0.15.168 - Pre-merge join preview Repeat menu: [a] skip remaining joins in this group, [s] never play join previews for the rest of this run (same idea as seam preview).
 # 2026.12.01 - v. 0.15.167 - Run summary gap legend prints as four short lines on screen (earlier change only wrapped the source; the output was still one long line).
 # 2026.12.01 - v. 0.15.166 - Building chapter plan shows the same rewriting i/n counter (phase "Chapter plan") while checking existing merges, collecting pieces, and grouping 70mai journeys.
@@ -572,6 +574,10 @@ Merge behaviour:
     An EV clip is an event in that same recording. When its sequence number is the
     next one, it stays in the journey, on the front camera and on the back camera,
     even though it starts closer than a minute to the clips around it.
+    A short clip with a real hole after it (default ≥ 8 s not recorded,
+    PGM_DASHCAM_SHORT_HOLE_SEC) starts a new journey. Front and back that share that
+    hole both split there and are listed next to each other by start time. Only a
+    tiny hole (camera restart, under that threshold) keeps the same journey.
     An EV clip often begins with a few seconds the previous clip already holds
     (pre-event footage). The script finds those seconds by comparing the last frame
     of the previous clip with the first frames of the EV clip, cuts the previous clip
@@ -721,8 +727,11 @@ Environment:
                           (default: 20 s).
   PGM_DASHCAM_SHORT_HOLE_SEC
                           A clip is short when the next filename starts this many
-                          seconds after the video ends (default: 8). The last clip
-                          of a journey is not treated as short.
+                          seconds after the video ends (default: 8). That hole also
+                          starts a new 70mai journey (front and back that share it
+                          both split). A smaller hole after a short clip is treated
+                          as a camera restart and stays in the same journey. The
+                          last clip of a journey is not treated as short.
   PGM_DASHCAM_GPX_SEG_GAP_SEC
                           GPS points this far apart become a new GPX segment
                           (default: 8), so a hole in the video is a gap on the map.
@@ -8523,14 +8532,19 @@ dashcam_piece_is_chained() {
 # Sequence +1 and a start gap of about one clip (default 50–90s) stay in one journey.
 # An EV clip with the next sequence number stays in that journey even when the gap
 # is shorter than a minute. A longer gap starts a new journey. Front and rear stay apart.
+# A short clip with a real hole (≥ PGM_DASHCAM_SHORT_HOLE_SEC, default 8 s) after it
+# starts a new journey (front and back usually hit the same hole and split together).
+# Only a tiny hole after a short clip (camera restart, under that threshold) keeps the run.
 build_dashcam_journey_groups() {
   local -a kept=() new_groups=() keys_seen=() files=() key_files=() run=()
   local -A by_key=()
-  local blob f base key prev_seq prev_kind prev_epoch cur_seq cur_kind cur_epoch gap min_gap max_gap joined rf
+  local blob f base key prev_seq prev_kind prev_epoch cur_seq cur_kind cur_epoch gap min_gap max_gap hole_max joined rf
   local i=0 total=0
 
   max_gap="${PGM_DASHCAM_MAX_GAP_SEC:-90}"
   [[ "$max_gap" =~ ^[0-9]+$ ]] || max_gap=90
+  hole_max="${PGM_DASHCAM_SHORT_HOLE_SEC:-8}"
+  [[ "$hole_max" =~ ^[0-9]+$ ]] || hole_max=8
 
   for blob in "${GROUP_BLOBS[@]}"; do
     group_files_to_array "$blob" files
@@ -8628,8 +8642,8 @@ build_dashcam_journey_groups() {
         fi
       elif [[ -n "$gap" ]] && (( cur_seq == prev_seq + 1 && gap >= min_gap && gap <= max_gap )); then
         joined=1
-      elif (( cur_seq == prev_seq + 1 )) && dashcam_piece_chain_ok "${run[-1]}" "$prev_epoch" "$cur_epoch" "$max_gap"; then
-        # Short clip (camera restart): the start-to-start gap is small, but the next clip starts soon after this one ends.
+      elif (( cur_seq == prev_seq + 1 )) && dashcam_piece_chain_ok "${run[-1]}" "$prev_epoch" "$cur_epoch" "$hole_max"; then
+        # Short clip, almost no missing time (camera restart). A larger hole starts a new journey.
         joined=1
       fi
       if (( joined )); then
@@ -8660,6 +8674,27 @@ build_dashcam_journey_groups() {
     fi
   done
   pgm_progress_end
+
+  # Time order so a front/back pair that share a hole list next to each other in the plan.
+  if (( ${#new_groups[@]} > 1 )); then
+    local -a _dj_order=() _dj_sorted=()
+    local _dj_i
+    mapfile -t _dj_order < <(
+      for _dj_i in "${!new_groups[@]}"; do
+        group_files_to_array "${new_groups[$_dj_i]}" files
+        f="${files[0]}"
+        dashcam_parse_basename "${f##*/}" || {
+          printf '99999999999999Z\t%d\n' "$_dj_i"
+          continue
+        }
+        printf '%s%s%s\t%d\n' "$DASHCAM_DATE" "$DASHCAM_TIME" "$DASHCAM_CAM" "$_dj_i"
+      done | LC_ALL=C sort -t $'\t' -k1,1 | cut -f2
+    )
+    for _dj_i in "${_dj_order[@]}"; do
+      _dj_sorted+=( "${new_groups[$_dj_i]}" )
+    done
+    new_groups=( "${_dj_sorted[@]}" )
+  fi
 
   GROUP_BLOBS=( "${kept[@]}" "${new_groups[@]}" )
   for blob in "${new_groups[@]}"; do
