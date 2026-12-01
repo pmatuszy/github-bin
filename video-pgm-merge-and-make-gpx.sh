@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.192917 - 70mai journey table: Duration uses the same fixed d h m s columns as Gap to next journey
 # v. 20261201.192233 - 70mai GPX: GPS log scan uses the same i/n progress counter as clip start times
 # v. 20261201.192025 - 70mai GPX: use tz_corr (was truncated tz_co), print scan progress, skip far-away GPS lines early
 # v. 20261201.191809 - 70mai GPX offer: say Wrote/Did not write from the real result, not "Created" after a no-points miss
@@ -167,6 +168,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.165 - 70mai journey table: Duration is fixed-width d h m s like Gap to next journey (Front/Back already show a single-camera journey).
 # 2026.12.01 - v. 0.15.164 - 70mai GPX: reading GPSData*.txt uses the same rewriting i/n counter as "Reading clip start times" (phase "GPS logs"), then builds the track from the nearby lines.
 # 2026.12.01 - v. 0.15.163 - 70mai GPX: the awk used tz_co (always 0) instead of tz_corr, so the clock bias was off by the timezone and a short journey often got "no points" after a long silent scan. Fixed the name, print which logs are read and a line every million GPS lines, and skip history far from the journey early.
 # 2026.12.01 - v. 0.15.162 - 70mai GPX offer: after [G]/[e], the closing line follows what was written (Wrote / Did not write). "no points in this journey" is a failed write, not a success that then said "Created only the GPX files".
@@ -7873,25 +7875,25 @@ dashcam_print_journey_table() {
     fi
   done
   echo "  $title"
-  printf '  %-19s  %-19s  %-19s  %-5s  %-5s  %s\n' \
+  printf '  %-19s  %-19s  %-17s  %-5s  %-5s  %s\n' \
     "Journey start" "Journey end" "Duration" "Front" "Back" "Gap to next journey"
   for (( k = 0; k < n; k++ )); do
     has_f=False; has_b=False
     if (( fS[k] >= 0 )); then has_f=True; fi
     if (( bS[k] >= 0 )); then has_b=True; fi
     if [[ "$has_f" == True && "$has_b" == True ]]; then
-      dur_txt=$(format_duration_sec $(( jE[k] - jS[k] )))
+      dur_txt=$(dashcam_gap_dhms $(( jE[k] - jS[k] )))
     elif [[ "$has_f" == True ]]; then
-      dur_txt="front only $(format_duration_sec $(( fE[k] - fS[k] )))"
+      dur_txt=$(dashcam_gap_dhms $(( fE[k] - fS[k] )))
     else
-      dur_txt="back only $(format_duration_sec $(( bE[k] - bS[k] )))"
+      dur_txt=$(dashcam_gap_dhms $(( bE[k] - bS[k] )))
     fi
     if (( k + 1 < n )); then
       gap_txt=$(dashcam_gap_dhms $(( jS[k+1] - jE[k] )))
     else
       gap_txt="—"
     fi
-    printf '  %-19s  %-19s  %-19s  %-5s  %-5s  %s\n' \
+    printf '  %-19s  %-19s  %-17s  %-5s  %-5s  %s\n' \
       "$(pgm_format_wall_clock "${jS[k]}")" "$(pgm_format_wall_clock "${jE[k]}")" \
       "$dur_txt" "$has_f" "$has_b" "$gap_txt"
   done
