@@ -8407,9 +8407,13 @@ dashcam_filter_already_merged() {
   local -n _list=$1
   local f base epoch cam covered ms me mcam mbase m
   local d1 t1 d2 t2 cam_word
+  local i=0 n=${#_list[@]}
   local -a kept=() merged=()
   PGM_DASHCAM_COVERED_NOTES=()
+  (( n > 0 )) || return 0
   for f in "${_list[@]}"; do
+    (( i++ )) || true
+    pgm_progress_update "Chapter plan" "$i" "$n" "$f"
     base="${f##*/}"
     if [[ "$base" =~ ^([0-9]{8})_([0-9]{6})-([0-9]{8})_([0-9]{6})_-_-_.*_(FrontCam|BackCam)_concat\.[mM][pP]4$ ]]; then
       d1="${BASH_REMATCH[1]}"; t1="${BASH_REMATCH[2]}"
@@ -8422,9 +8426,13 @@ dashcam_filter_already_merged() {
     fi
   done
   if (( ${#merged[@]} == 0 )); then
+    pgm_progress_end
     return 0
   fi
+  i=0
   for f in "${_list[@]}"; do
+    (( i++ )) || true
+    pgm_progress_update "Chapter plan" "$i" "$n" "$f"
     base="${f##*/}"
     if ! dashcam_parse_basename "$base"; then
       kept+=("$f")
@@ -8453,6 +8461,7 @@ dashcam_filter_already_merged() {
       kept+=("$f")
     fi
   done
+  pgm_progress_end
   _list=("${kept[@]}")
 }
 
@@ -8497,6 +8506,7 @@ build_dashcam_journey_groups() {
   local -a kept=() new_groups=() keys_seen=() files=() key_files=() run=()
   local -A by_key=()
   local blob f base key prev_seq prev_kind prev_epoch cur_seq cur_kind cur_epoch gap min_gap max_gap joined rf
+  local i=0 total=0
 
   max_gap="${PGM_DASHCAM_MAX_GAP_SEC:-90}"
   [[ "$max_gap" =~ ^[0-9]+$ ]] || max_gap=90
@@ -8534,6 +8544,8 @@ build_dashcam_journey_groups() {
     fi
   done
 
+  local -a sorted_by_key=()
+  local key_idx=0
   for key in "${keys_seen[@]}"; do
     key_files=()
     mapfile -t key_files < <(
@@ -8543,12 +8555,29 @@ build_dashcam_journey_groups() {
         printf '%s%s\t%06d\t%s\n' "$DASHCAM_DATE" "$DASHCAM_TIME" "$DASHCAM_SEQ" "$f"
       done <<< "${by_key[$key]}" | LC_ALL=C sort -t $'\t' -k1,1 -k2,2n | cut -f3-
     )
+    sorted_by_key[key_idx]="$(printf '%s\n' "${key_files[@]}")"
+    total=$(( total + ${#key_files[@]} ))
+    key_idx=$(( key_idx + 1 ))
+  done
+
+  key_idx=0
+  for key in "${keys_seen[@]}"; do
+    key_files=()
+    mapfile -t key_files <<< "${sorted_by_key[key_idx]}"
+    if (( ${#key_files[@]} )) && [[ -z "${key_files[-1]}" ]]; then
+      unset 'key_files[-1]'
+    fi
+    key_idx=$(( key_idx + 1 ))
     run=()
     prev_seq=""
     prev_kind=""
     prev_epoch=""
     for f in "${key_files[@]}"; do
       [[ -z "$f" ]] && continue
+      (( i++ )) || true
+      if (( total > 0 )); then
+        pgm_progress_update "Chapter plan" "$i" "$total" "$f"
+      fi
       dashcam_parse_basename "${f##*/}" || {
         kept+=("$f")
         continue
@@ -8609,6 +8638,7 @@ build_dashcam_journey_groups() {
       fi
     fi
   done
+  pgm_progress_end
 
   GROUP_BLOBS=( "${kept[@]}" "${new_groups[@]}" )
   for blob in "${new_groups[@]}"; do
@@ -8625,7 +8655,7 @@ build_dashcam_journey_groups() {
 build_chapter_groups() {
   local -a sorted=("$@")
   GROUP_BLOBS=()
-  local f base
+  local f base i=0
   local -a rest1=() rest2=() preload=()
   local n=${#sorted[@]}
 
@@ -8635,21 +8665,26 @@ build_chapter_groups() {
   CONTOUR_SUSPECT_BLOBS=()
   CONTOUR_SUSPECT_NOTES=()
   dashcam_filter_already_merged sorted
+  n=${#sorted[@]}
   PGM_DASHCAM_PIECES=()
   PGM_DASHCAM_CHAINED_PIECES=()
+  i=0
   for f in "${sorted[@]}"; do
-    if dashcam_is_piece_name "${f##*/}"; then
+    (( i++ )) || true
+    if (( n > 0 )); then
+      pgm_progress_update "Chapter plan" "$i" "$n" "$f"
+    fi
+    base="${f##*/}"
+    if dashcam_is_piece_name "$base"; then
       PGM_DASHCAM_PIECES+=("$f")
     fi
-  done
-  for f in "${sorted[@]}"; do
-    base="${f##*/}"
     if is_concat_output_basename "$base"; then
       # Contour half-merges can still chain with later Contour chapters.
       is_contour_concat_output_basename "$base" || continue
     fi
     preload+=( "$f" )
   done
+  pgm_progress_end
   pgm_hybrid_preload_files "${preload[@]}"
 
   # 1) raw GoPro chapter files (GXccnnnn[_Proxy].MP4) -> key-based groups
