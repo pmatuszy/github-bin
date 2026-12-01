@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.143000 - small-gap chain skips 70mai NO*/EV* so front and back stay in separate journeys
 # v. 20261122.205000 - small start+duration gap → merge candidate (any Contour-parseable labels; fallback for other clips)
 # v. 20261122.204500 - Contour-style chain also for rename labelled clips (e.g. _-_kgp_-_…); same label + start+duration
 # v. 20261120.103000 - Contour chain: allow links across midnight (epoch delta, not same calendar day in the name)
@@ -154,6 +155,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.153 - Small-gap chaining no longer takes 70mai NO*/EV* clips. Front N ends as back N+1 starts, so the generic time sort was pairing …F with the next …B and then refusing the merge (2592x1944 vs 1920x1080). Those clips stay singles until the dashcam journey pass, which keeps each camera letter together.
 # 2026.11.19 - v. 0.15.152 - ffmpeg concat copy shows one updating progress line (bar, %, time, speed,
 #   ETA, arrival time) prefixed "file N of M" like the timelapse; replaces the raw ffmpeg stats line.
 #   Non-terminal runs keep plain ffmpeg stats.
@@ -522,7 +524,8 @@ Merge behaviour:
     File size is not used (only a 10 MiB floor). Contour stop slack: next start from
     30s early to 12s after the previous end (confident). Gaps of 13–45s are *suspect*
     review candidates (default Preview joins). Other non-Contour singles with the same
-    small gaps are also offered. A shorter clip does not chain into one at least twice
+    small gaps are also offered, except 70mai NO*/EV* clips (those stay with the
+    dashcam journey pass so front and back are not paired). A shorter clip does not chain into one at least twice
     as long (short must not lead a much longer chapter). Existing Contour half-merges
     (…_Contour_concat_parts_AA-BB.mp4) can chain with later Contour chapters; the
     new output extends the part range (01-02 + next → 01-03) instead of replacing
@@ -5955,10 +5958,13 @@ pgm_timestamps_suspect_link() {
 }
 
 # Eligible for generic small-gap chaining (not Contour-parseable — those use Contour builders).
+# 70mai NO*/EV* are excluded: front and back share a timeline, so a time-sorted chain
+# pairs …597F with …598B. The dashcam journey pass groups each camera letter on its own.
 is_small_gap_chainable_segment() {
   local f="$1" sz dur min_b base
   base="${f##*/}"
   is_concat_output_basename "$base" && return 1
+  [[ "$base" =~ ^(NO|EV)[0-9]{8}-[0-9]{6}-[0-9]{6}[A-Za-z]\.[mM][pP]4$ ]] && return 1
   contour_link_basename_parse "$base" 2>/dev/null && return 1
   min_b="${PGM_CONTOUR_MIN_BYTES:-10485760}"
   [[ "$min_b" =~ ^[0-9]+$ ]] || min_b=10485760
@@ -8185,7 +8191,8 @@ build_chapter_groups() {
   build_contour_size_split_groups
   # 6b) Contour suspect review runs (13–45s gaps; not auto-merged)
   build_contour_suspect_groups
-  # 6c) Other singles with a small start+duration gap (same Contour stop slack)
+  # 6c) Other singles with a small start+duration gap (same Contour stop slack).
+  #     70mai NO*/EV* are not eligible; step 7 groups each camera letter alone.
   build_small_gap_groups
   # 6d) Suspect-band gaps among those remaining non-Contour singles
   build_small_gap_suspect_groups
