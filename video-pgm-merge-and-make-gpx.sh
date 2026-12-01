@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.145008 - run summary: gap legend split over several lines in the source (same output)
 # v. 20261201.154500 - 70mai: consecutive clips also join when the next starts soon after a short clip ends (camera restart), not only 50–90 s after the previous start
 # v. 20261201.151000 - 70mai: merged journey files (…_FrontCam_concat.mp4) join new clips of the same camera; journey table moved into the plan (before the GPX question)
 # v. 20261201.150500 - 70mai: clips already inside an existing same-camera merge are left out of new journeys (listed in the plan)
@@ -8841,7 +8842,11 @@ print_group_plan() {
         printf '%-*s   %s\n' "$sa_w" "$base" "${sa_gap_txts[sa_i]}"
       fi
     done
-    echo "      Gap (days d, hours h, minutes m, seconds s) = start of the next clip minus the end of this clip; a leading - means they overlap. Clips chain when the gap is within ${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12} s (up to ${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45} s is offered for review). For 70mai NO*/EV*, the next clip is the next file from the same camera; front and back are not neighbours."
+    local gap_help="      Gap (days d, hours h, minutes m, seconds s) = start of the next clip minus the end of this clip;"
+    gap_help+=" a leading - means they overlap. Clips chain when the gap is within ${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12} s"
+    gap_help+=" (up to ${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45} s is offered for review)."
+    gap_help+=" For 70mai NO*/EV*, the next clip is the next file from the same camera; front and back are not neighbours."
+    echo "$gap_help"
     echo
   fi
   print_orphan_concat_section "${all_mp4[@]}"
