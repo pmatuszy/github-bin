@@ -165,7 +165,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
-# 2026.12.01 - v. 0.15.162 - 70mai GPX offer: after [G]//[e], the closing line follows what was written (Wrote / Did not write). "no points in this journey" is a failed write, not a success that then said "Created only the GPX files".
+# 2026.12.01 - v. 0.15.162 - 70mai GPX offer: after [G]/[e], the closing line follows what was written (Wrote / Did not write). "no points in this journey" is a failed write, not a success that then said "Created only the GPX files".
 # 2026.12.01 - v. 0.15.161 - 70mai GPX: the heapsort in the GPS awk had a truncated line ("best ="), so creating a missing .gpx failed with an awk syntax error. Restored "best = r".
 # 2026.12.01 - v. 0.15.160 - 70mai: the pre-merge join preview ([1] preview joins) uses the same cut as the merge, so a join with an EV clip no longer jumps back in the preview.
 # 2026.12.01 - v. 0.15.159 - 70mai: an EV clip starts with seconds the previous clip already holds (the picture jumped back at the join). Before the merge the last frame of the previous clip is looked up among the first frames of the EV clip; when found, the previous clip is cut at the frame where the EV clip begins and the group is joined with ffmpeg concat (stream copy). The seam times and the progress total account for the cut. Off with PGM_DASHCAM_EV_OVERLAP_TRIM=0.
