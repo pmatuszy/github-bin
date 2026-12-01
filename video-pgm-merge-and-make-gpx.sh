@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261201.193108 - chapter plan: i/n progress while scanning files and building 70mai journeys
 # v. 20261201.192917 - 70mai journey table: Duration uses the same fixed d h m s columns as Gap to next journey
 # v. 20261201.192233 - 70mai GPX: GPS log scan uses the same i/n progress counter as clip start times
 # v. 20261201.192025 - 70mai GPX: use tz_corr (was truncated tz_co), print scan progress, skip far-away GPS lines early
@@ -168,6 +169,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.01 - v. 0.15.166 - Building chapter plan shows the same rewriting i/n counter (phase "Chapter plan") while checking existing merges, collecting pieces, and grouping 70mai journeys.
 # 2026.12.01 - v. 0.15.165 - 70mai journey table: Duration is fixed-width d h m s like Gap to next journey (Front/Back already show a single-camera journey).
 # 2026.12.01 - v. 0.15.164 - 70mai GPX: reading GPSData*.txt uses the same rewriting i/n counter as "Reading clip start times" (phase "GPS logs"), then builds the track from the nearby lines.
 # 2026.12.01 - v. 0.15.163 - 70mai GPX: the awk used tz_co (always 0) instead of tz_corr, so the clock bias was off by the timezone and a short journey often got "no points" after a long silent scan. Fixed the name, print which logs are read and a line every million GPS lines, and skip history far from the journey early.
