@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261202.103058 - 70mai GPX: clearly show GPS/tracks search directory (with all subdirs and source) in run settings, group plan, missing-GPX offer, and GPX creation
 # v. 20261202.102733 - join/seam preview: select which join(s) to view + highlight 70mai EV* event clips in yellow with explanation
 # v. 20261201.214200 - 70mai: dual-hole join uses 2 s (not 60 s align); standalone list marks when next is already in a merge group
 # v. 20261201.213030 - chapter plan: drop the triple per-file "Chapter plan" counter; 70mai grouping uses its own phase
@@ -176,6 +177,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.02 - v. 0.15.174 - Clearly show the GPS/tracks directory (and that all subdirs are searched, plus its source: --gps-dir or [tracks-location] in video-pgm-geotag-missing-media.conf) in Run settings, per-group GPS plan, the missing-GPX batch offer, and GPX creation (together with the matched GPSData*.txt subdirectories).
 # 2026.12.02 - v. 0.15.173 - Pre-merge join preview ([1]) and post-merge seam preview ([p]/post-merge) now let you select which join(s)/seam(s) to view when there are 2+ joins (numbered list; Enter/a for all, or e.g. 3, 1,4, 2-5, 1-2,6; [p] after playing jumps back to pick other join(s)). Joins and INPUT lines involving a 70mai EV* event clip are tagged with why (event recording / pre-roll overlap) and highlighted in bold yellow when colors are enabled.
 # 2026.12.01 - v. 0.15.172 - 70mai: when testing whether the next clip is the first after a dual hole, use a 2 s window — not PGM_DASHCAM_DUAL_HOLE_ALIGN_SEC (60 s). The wide window was for matching front to back holes only; reusing it at join time left many 0 s-gap clips as standalones. Standalone list notes when the next same-camera file is already in a merge group; legend clarifies 70mai needs sequence +1 / start gap, not Contour’s ≤12 s rule.
 # 2026.12.01 - v. 0.15.171 - Chapter plan no longer runs three per-file "Chapter plan" counters (find merges / skip covered / collect pieces). Those passes are quiet; 70mai grouping uses phase "70mai journeys". Media tags still advance by 12 (exiftool batch size).
@@ -1786,6 +1788,7 @@ pgm_print_run_settings() {
   printf '  %-21s%sx%s (env PGM_SEAM_PREVIEW_WIDTH/HEIGHT)\n' \
     "Seam preview size:" "${PGM_SEAM_PREVIEW_WIDTH:-auto}" "${PGM_SEAM_PREVIEW_HEIGHT:-auto}"
   printf '  %-21s%s\n' "Work dir:" "$PWD"
+  dashcam_print_run_settings_gps_dirs
   pgm_print_run_settings_equivalent_cli
   pgm_print_ffmpeg_box
 }
@@ -7963,34 +7966,26 @@ pgm_resolve_force_merge_files() {
   return 0
 }
 
-# path, label, kind. kind is nearby, given, or conf.
-dashcam_gps_place_rows() {
-  local rel real seen="" i=0 raw text conf name line in_section
-  local -a dirs=(. .. ../..)
-  local -a labels=("" "one up" "two up")
-  for rel in "${dirs[@]}"; do
-    [[ -d "$rel" ]] || break
-    real=$(cd -- "$rel" && pwd -P) || break
-    if printf '%s\n' "$seen" | grep -Fxq -- "$real"; then
-      break
-    fi
-    seen+=$'\n'"$real"
-    printf '%s\t%s\tnearby\n' "$real" "${labels[$i]}"
-    i=$(( i + 1 ))
-  done
+# Configured recursive GPS/tracks directories (tab-separated):
+#   path <TAB> label <TAB> kind <TAB> exists (1/0)
+# kind is given (--gps-dir) or conf ([tracks-location] in video-pgm-geotag-missing-media.conf).
+dashcam_gps_configured_dirs() {
+  local raw text real conf name line in_section seen="" rel exists
   if (( ${#GPS_DIRS[@]} )); then
     for raw in "${GPS_DIRS[@]}"; do
       text=$(pgm_unix_path "$raw")
       if [[ -d "$text" ]]; then
         real=$(cd -- "$text" && pwd -P) || real="$text"
+        exists=1
       else
         real="$text"
+        exists=0
       fi
       if printf '%s\n' "$seen" | grep -Fxq -- "$real"; then
         continue
       fi
       seen+=$'\n'"$real"
-      printf '%s\tgiven with --gps-dir, and the folders inside it\tgiven\n' "$real"
+      printf '%s\tfrom --gps-dir, with all subdirs\tgiven\t%s\n' "$real" "$exists"
     done
     return 0
   fi
@@ -8031,16 +8026,118 @@ dashcam_gps_place_rows() {
       fi
       if [[ -d "$text" ]]; then
         real=$(cd -- "$text" && pwd -P) || real="$text"
+        exists=1
       else
         real="$text"
+        exists=0
       fi
       if printf '%s\n' "$seen" | grep -Fxq -- "$real"; then
         continue
       fi
       seen+=$'\n'"$real"
-      printf '%s\ttracks folder from video-pgm-geotag-missing-media.conf, and the folders inside it\tconf\n' "$real"
+      printf '%s\tfrom [tracks-location] in %s, with all subdirs\tconf\t%s\n' "$real" "$conf" "$exists"
     done < "$conf"
   done
+}
+
+# Print configured GPS/tracks directory line(s) for === Run settings ===.
+dashcam_print_run_settings_gps_dirs() {
+  local path label kind exists first=1 suffix
+  while IFS=$'\t' read -r path label kind exists; do
+    [[ -n "$path" ]] || continue
+    suffix="$label"
+    (( exists )) || suffix="MISSING; ${label}"
+    if (( first )); then
+      printf '  %-21s%s (%s)\n' "GPS / tracks dir:" "$path" "$suffix"
+      first=0
+    else
+      printf '  %-21s%s (%s)\n' "" "$path" "$suffix"
+    fi
+  done < <(dashcam_gps_configured_dirs)
+  if (( first )); then
+    printf '  %-21s%s\n' "GPS / tracks dir:" \
+      "not configured (searching ., .., ../.. only; pass --gps-dir or set [tracks-location] in video-pgm-geotag-missing-media.conf)"
+  fi
+}
+
+# Print configured GPS/tracks directory line(s) with an indent and label prefix.
+dashcam_print_gps_dirs_lines() {
+  local indent="$1" prefix="${2:-GPS / tracks dir:}"
+  local path label kind exists first=1 suffix pad
+  pad=$(printf '%*s' "${#prefix}" "")
+  while IFS=$'\t' read -r path label kind exists; do
+    [[ -n "$path" ]] || continue
+    suffix="$label"
+    (( exists )) || suffix="MISSING; ${label}"
+    if (( first )); then
+      printf '%s%s %s (%s)\n' "$indent" "$prefix" "$path" "$suffix"
+      first=0
+    else
+      printf '%s%s %s (%s)\n' "$indent" "$pad" "$path" "$suffix"
+    fi
+  done < <(dashcam_gps_configured_dirs)
+  if (( first )); then
+    printf '%s%s ., .., ../.. only (no --gps-dir or [tracks-location] configured)\n' \
+      "$indent" "$prefix"
+  fi
+}
+
+# Print the unique directory/subdir locations holding the matched GPSData*.txt files.
+dashcam_print_gps_log_dirs() {
+  local -a logs=("$@")
+  local f d n_dirs limit=6 i=0
+  local -a dirs=()
+  declare -A counts=()
+  for f in "${logs[@]}"; do
+    d="${f%/*}"
+    [[ "$d" == "$f" ]] && d="."
+    if [[ -z "${counts[$d]:-}" ]]; then
+      dirs+=("$d")
+      counts[$d]=1
+    else
+      counts[$d]=$(( counts[$d] + 1 ))
+    fi
+  done
+  n_dirs=${#dirs[@]}
+  (( n_dirs == 0 )) && return 0
+  if (( n_dirs == 1 )); then
+    echo "$(pgm_ts) GPSData*.txt dir: ${dirs[0]} (${counts[${dirs[0]}]} file(s))"
+  else
+    echo "$(pgm_ts) GPSData*.txt dirs (${n_dirs}):"
+    for d in "${dirs[@]}"; do
+      (( i++ )) || true
+      if (( i > limit )); then
+        printf '  … +%d more subdir(s)\n' "$(( n_dirs - limit ))"
+        break
+      fi
+      printf '  %s (%d file(s))\n' "$d" "${counts[$d]}"
+    done
+  fi
+}
+
+# path, label, kind. kind is nearby, given, or conf.
+dashcam_gps_place_rows() {
+  local rel real seen="" i=0 path label kind exists
+  local -a dirs=(. .. ../..)
+  local -a labels=("" "one up" "two up")
+  for rel in "${dirs[@]}"; do
+    [[ -d "$rel" ]] || break
+    real=$(cd -- "$rel" && pwd -P) || break
+    if printf '%s\n' "$seen" | grep -Fxq -- "$real"; then
+      break
+    fi
+    seen+=$'\n'"$real"
+    printf '%s\t%s\tnearby\n' "$real" "${labels[$i]}"
+    i=$(( i + 1 ))
+  done
+  while IFS=$'\t' read -r path label kind exists; do
+    [[ -n "$path" ]] || continue
+    if printf '%s\n' "$seen" | grep -Fxq -- "$path"; then
+      continue
+    fi
+    seen+=$'\n'"$path"
+    printf '%s\t%s\t%s\n' "$path" "$label" "$kind"
+  done < <(dashcam_gps_configured_dirs)
 }
 
 # Every GPSData*.txt in this directory, one and two levels above, and in each
@@ -8147,6 +8244,7 @@ print_dashcam_gpx_suggestion() {
     printf '%sGPS: %s will be written beside the merged file (same name, .gpx)\n' \
       "$indent" "$gpx"
   fi
+  dashcam_print_gps_dirs_lines "$indent" "GPS / tracks dir:"
   if log=$(dashcam_gps_log_hint 2>/dev/null) && [[ -n "$log" ]]; then
     printf '%sGPS log: %s\n' "$indent" "$log"
   else
@@ -8400,11 +8498,13 @@ dashcam_write_gpx_span() {
   local work near ts_lo ts_hi
   local -a logs=()
   gpx=$(dashcam_gpx_beside_output "$output_mp4")
+  dashcam_print_gps_dirs_lines "$(pgm_ts) " "GPS / tracks dir:"
   mapfile -t logs < <(dashcam_gps_logs || true)
   if (( ${#logs[@]} == 0 )); then
     echo "$(pgm_ts) GPS: no GPSData*.txt in the places searched — did not write ${gpx##*/}"
     return 0
   fi
+  dashcam_print_gps_log_dirs "${logs[@]}"
   first_epoch=$(gopro_datetime_to_epoch "$first_date" "$first_time") || return 1
   last_epoch=$(gopro_datetime_to_epoch "$last_date" "$last_time") || return 1
   tz_corr=$(dashcam_local_epoch_tz_corr) || return 1
@@ -11352,6 +11452,8 @@ dashcam_offer_gpx_only() {
     printf '  %s\n' "${gpx_outs[$i]##*/}"
     printf '      %s\n' "${gpx##*/}"
   done
+  echo
+  dashcam_print_gps_dirs_lines "  " "GPS / tracks dir:"
   echo
   if (( DO_YES )) || (( ! script_is_run_interactively )); then
     choice=g
