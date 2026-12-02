@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261202.201606 - join/seam picker: single-key shortcuts (n, q, s, c, a) act immediately on a TTY without waiting for Enter
 # v. 20261202.200252 - 70mai GPX: wrap long "Reading GPS logs", "GPS / tracks dir", and "GPS: wrote" lines cleanly across multiple lines when exceeding terminal width
 # v. 20261202.194846 - 70mai GPX: compute tz_corr for the journey's actual date (fixes 1h DST mismatch on winter clips) and prefer journey-local clock bias
 # v. 20261202.103354 - merge boundaries & seam summary: align min and s (and h) in fixed columns for readability
@@ -180,6 +181,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.02 - v. 0.15.178 - Join/seam selection prompts ("View which join(s)/seam(s)? [all]:") now act immediately on single-key shortcuts (n, q, s, c, a) on a TTY without waiting for Enter, while numbers/ranges (e.g. 3, 1-3,5) still support Backspace/Ctrl-U editing and Enter to submit.
 # 2026.12.02 - v. 0.15.177 - 70mai GPX: split long "Reading GPS logs (...)" lines (and "GPS / tracks dir" / "GPS: wrote ... → ...") cleanly onto multiple indented lines when they exceed pgm_effective_line_width(), avoiding ugly mid-filename wraps.
 # 2026.12.02 - v. 0.15.176 - 70mai GPX: dashcam_local_epoch_tz_corr() used a hardcoded summer date (2026-09-26, CEST/UTC+2), so winter-time journeys (e.g. Oct 30, CET/UTC+1) had file_epoch shifted by 1 hour vs. clip start epochs and dropped all points ("no points in this journey"). Now computes tz_corr on the journey's own date/time and prefers samples near the journey (±10 min) when estimating log-clock bias so nearby DST switches cannot skew the offset.
 # 2026.12.02 - v. 0.15.175 - Align min and s (and h when >=1h) into fixed columns in "Merge boundaries in output" and "Seam times in output" tables so 1min/10min and 0s/15s stay vertically aligned.
@@ -2469,6 +2471,68 @@ print_merge_seam_times_summary() {
   return 0
 }
 
+# Read a join/seam selection spec.
+# On a TTY, single-key shortcuts in $1 (e.g. "acnsq") trigger immediately when
+# pressed on an empty line without waiting for Enter; numbers/ranges/lists
+# (e.g. "3", "1-3,5") support Backspace/Ctrl-U editing and submit on Enter.
+# On non-TTY stdin (pipes/tests), reads a full line cleanly.
+# Sets REPLY; returns 1 on EOF.
+pgm_read_join_selection() {
+  local quick_keys="${1,,}"
+  local ch="" buf="" rest=""
+
+  if [[ ! -t 0 ]]; then
+    if ! IFS= read -r buf; then
+      REPLY=""
+      return 1
+    fi
+    REPLY="$buf"
+    return 0
+  fi
+
+  while true; do
+    if ! IFS= read -r -s -n 1 ch; then
+      echo
+      if (( ${#buf} > 0 )); then
+        REPLY="$buf"
+        return 0
+      fi
+      REPLY=""
+      return 1
+    fi
+    if [[ "$ch" == $'\x1b' ]]; then
+      IFS= read -r -s -t 0.05 -n 4 rest || true
+      continue
+    fi
+    if [[ -z "$ch" || "$ch" == $'\r' || "$ch" == $'\n' ]]; then
+      echo
+      REPLY="$buf"
+      return 0
+    fi
+    if [[ "$ch" == $'\x7f' || "$ch" == $'\b' ]]; then
+      if (( ${#buf} > 0 )); then
+        buf="${buf%?}"
+        printf '\b \b'
+      fi
+      continue
+    fi
+    if [[ "$ch" == $'\x15' ]]; then
+      while (( ${#buf} > 0 )); do
+        buf="${buf%?}"
+        printf '\b \b'
+      done
+      continue
+    fi
+    if (( ${#buf} == 0 )) && [[ -n "$quick_keys" && ${#ch} -eq 1 && "$quick_keys" == *"${ch,,}"* ]]; then
+      printf '%s\n' "$ch"
+      REPLY="$ch"
+      return 0
+    fi
+    buf+="$ch"
+    printf '%s' "$ch"
+  done
+}
+
 # Parse a join/seam selection spec into 0-based indices (ascending, unique).
 # $1 = spec (e.g. a / all / 3 / 1,4 / 1 4 / 2-5 / 1-2,5); $2 = total count (>=1);
 # $3 = nameref for 0-based indices array. Returns 0 on success, 1 on invalid spec.
@@ -2675,10 +2739,11 @@ prompt_seam_terminal_previews() {
         else
           printf '%s %s ' "$(pgm_ts)" "View which seam(s)? [all]:"
         fi
-        if ! IFS= read -r spec; then
+        if ! pgm_read_join_selection "acnsq"; then
           skip_rest=1
           break
         fi
+        spec="$REPLY"
         spec="${spec#"${spec%%[![:space:]]*}"}"
         spec="${spec%"${spec##*[![:space:]]}"}"
         if [[ -z "$spec" || "${spec,,}" == "a" || "${spec,,}" == "all" ]]; then
@@ -3140,10 +3205,11 @@ prompt_pre_merge_join_previews() {
         else
           printf '%s %s ' "$(pgm_ts)" "View which join(s)? [all]:"
         fi
-        if ! IFS= read -r spec; then
+        if ! pgm_read_join_selection "acnsq"; then
           cancelled=1
           break
         fi
+        spec="$REPLY"
         spec="${spec#"${spec%%[![:space:]]*}"}"
         spec="${spec%"${spec##*[![:space:]]}"}"
         if [[ -z "$spec" || "${spec,,}" == "a" || "${spec,,}" == "all" ]]; then
