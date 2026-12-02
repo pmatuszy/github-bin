@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261202.103354 - merge boundaries & seam summary: align min and s (and h) in fixed columns for readability
 # v. 20261202.103058 - 70mai GPX: clearly show GPS/tracks search directory (with all subdirs and source) in run settings, group plan, missing-GPX offer, and GPX creation
 # v. 20261202.102733 - join/seam preview: select which join(s) to view + highlight 70mai EV* event clips in yellow with explanation
 # v. 20261201.214200 - 70mai: dual-hole join uses 2 s (not 60 s align); standalone list marks when next is already in a merge group
@@ -177,6 +178,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.02 - v. 0.15.175 - Align min and s (and h when >=1h) into fixed columns in "Merge boundaries in output" and "Seam times in output" tables so 1min/10min and 0s/15s stay vertically aligned.
 # 2026.12.02 - v. 0.15.174 - Clearly show the GPS/tracks directory (and that all subdirs are searched, plus its source: --gps-dir or [tracks-location] in video-pgm-geotag-missing-media.conf) in Run settings, per-group GPS plan, the missing-GPX batch offer, and GPX creation (together with the matched GPSData*.txt subdirectories).
 # 2026.12.02 - v. 0.15.173 - Pre-merge join preview ([1]) and post-merge seam preview ([p]/post-merge) now let you select which join(s)/seam(s) to view when there are 2+ joins (numbered list; Enter/a for all, or e.g. 3, 1,4, 2-5, 1-2,6; [p] after playing jumps back to pick other join(s)). Joins and INPUT lines involving a 70mai EV* event clip are tagged with why (event recording / pre-roll overlap) and highlighted in bold yellow when colors are enabled.
 # 2026.12.01 - v. 0.15.172 - 70mai: when testing whether the next clip is the first after a dual hole, use a 2 s window — not PGM_DASHCAM_DUAL_HOLE_ALIGN_SEC (60 s). The wide window was for matching front to back holes only; reusing it at join time left many 0 s-gap clips as standalones. Standalone list notes when the next same-camera file is already in a merge group; legend clarifies 70mai needs sequence +1 / start gap, not Contour’s ≤12 s rule.
@@ -2197,12 +2199,41 @@ format_output_timeline_pos() {
   local sec="$1"
   awk -v s="$sec" 'BEGIN {
     if (s < 0) s = 0
-    h = int(s / 3600)
-    m = int((s - h * 3600) / 60)
-    x = int(s + 0.5) % 60
+    t = int(s + 0.5)
+    h = int(t / 3600)
+    m = int((t % 3600) / 60)
+    x = t % 60
     if (h > 0) printf "%dh %dmin %ds", h, m, x
     else if (m > 0) printf "%dmin %ds", m, x
-    else printf "%ds", int(s+0.5)
+    else printf "%ds", x
+  }'
+}
+
+# Fixed-column version of format_output_timeline_pos so h, min, and s align vertically
+# across all rows of a table (using $2 = max_sec in the table to choose unit columns).
+format_output_timeline_pos_aligned() {
+  local sec="$1" max_sec="${2:-$1}"
+  awk -v s="$sec" -v ms="$max_sec" 'BEGIN {
+    if (s < 0) s = 0
+    if (ms < 0) ms = 0
+    t = int(s + 0.5)
+    mt = int(ms + 0.5)
+    h = int(t / 3600)
+    m = int((t % 3600) / 60)
+    x = t % 60
+    mh = int(mt / 3600)
+    mm = int((mt % 3600) / 60)
+    if (mh > 0) {
+      hw = length(sprintf("%d", mh))
+      if (h > 0) printf "%*dh %2dmin %2ds", hw, h, m, x
+      else if (m > 0) printf "%*s%2dmin %2ds", hw + 2, "", m, x
+      else printf "%*s%2ds", hw + 8, "", x
+    } else if (mm > 0) {
+      if (m > 0) printf "%2dmin %2ds", m, x
+      else printf "      %2ds", x
+    } else {
+      printf "%2ds", x
+    }
   }'
 }
 
@@ -2302,6 +2333,7 @@ print_merge_boundaries_report() {
   local -a files=("$@")
   local -a boundary_times=() boundary_left=() boundary_right=()
   local i boundary pos clock start length preview_from preview_to
+  local max_b=0 pair pair_w=0 clock_w=0
 
   if ! merge_compute_boundaries boundary_times boundary_left boundary_right "${files[@]}"; then
     echo "=== Merge boundaries ==="
@@ -2310,17 +2342,27 @@ print_merge_boundaries_report() {
     return 1
   fi
 
+  for (( i = 0; i < ${#boundary_times[@]}; i++ )); do
+    boundary="${boundary_times[$i]}"
+    max_b=$(awk -v a="$max_b" -v b="$boundary" 'BEGIN { print (b > a ? b : a) }')
+    pair="${boundary_left[$i]} | ${boundary_right[$i]}"
+    (( ${#pair} > pair_w )) && pair_w=${#pair}
+    clock="$(format_output_timeline_clock "$boundary")"
+    (( ${#clock} > clock_w )) && clock_w=${#clock}
+  done
+
   echo "=== Merge boundaries in output (${output_file##*/}) ==="
   for (( i = 0; i < ${#boundary_times[@]}; i++ )); do
     boundary="${boundary_times[$i]}"
-    pos="$(format_output_timeline_pos "$boundary")"
+    pair="${boundary_left[$i]} | ${boundary_right[$i]}"
+    pos="$(format_output_timeline_pos_aligned "$boundary" "$max_b")"
     clock="$(format_output_timeline_clock "$boundary")"
     read -r start length < <(merge_seam_preview_start_length "$boundary" \
       "$PGM_SEAM_PREVIEW_BEFORE" "$PGM_SEAM_PREVIEW_AFTER")
     preview_from="$(format_output_timeline_clock "$start")"
     preview_to="$(format_output_timeline_clock "$(awk -v s="$start" -v l="$length" 'BEGIN { printf "%.6f", s + l }')")"
-    printf '  %s | %s  at  %s  (%s)  (preview %s – %s)\n' \
-      "${boundary_left[$i]}" "${boundary_right[$i]}" "$clock" "$pos" "$preview_from" "$preview_to"
+    printf '  %-*s  at  %*s  (%s)  (preview %s – %s)\n' \
+      "$pair_w" "$pair" "$clock_w" "$clock" "$pos" "$preview_from" "$preview_to"
   done
   echo
   return 0
@@ -2393,12 +2435,20 @@ print_merge_seam_times_summary() {
   shift
   local -a files=("$@")
   local -a boundary_times=() boundary_left=() boundary_right=()
-  local i seam_num ord clock pos dir=""
+  local i seam_num ord clock pos dir="" max_b=0 ord_w=0 clock_w=0
 
   if ! merge_compute_boundaries boundary_times boundary_left boundary_right "${files[@]}"; then
     return 1
   fi
   (( ${#boundary_times[@]} > 0 )) || return 0
+
+  for (( i = 0; i < ${#boundary_times[@]}; i++ )); do
+    max_b=$(awk -v a="$max_b" -v b="${boundary_times[$i]}" 'BEGIN { print (b > a ? b : a) }')
+    ord="$(pgm_ordinal_seam_label "$(( i + 1 ))")"
+    (( ${#ord} > ord_w )) && ord_w=${#ord}
+    clock="$(format_output_timeline_clock "${boundary_times[$i]}")"
+    (( ${#clock} > clock_w )) && clock_w=${#clock}
+  done
 
   echo "=== Seam times in output (${output_file##*/}) ==="
   dir="$(merge_inputs_dir "${output_file:-${files[0]:-}}")"
@@ -2407,9 +2457,9 @@ print_merge_seam_times_summary() {
     seam_num=$(( i + 1 ))
     ord="$(pgm_ordinal_seam_label "$seam_num")"
     clock="$(format_output_timeline_clock "${boundary_times[$i]}")"
-    pos="$(format_output_timeline_pos "${boundary_times[$i]}")"
-    printf '  %s seam:  %s  (%s)  %s | %s\n' \
-      "$ord" "$clock" "$pos" "${boundary_left[$i]}" "${boundary_right[$i]}"
+    pos="$(format_output_timeline_pos_aligned "${boundary_times[$i]}" "$max_b")"
+    printf '  %*s seam:  %*s  (%s)  %s | %s\n' \
+      "$ord_w" "$ord" "$clock_w" "$clock" "$pos" "${boundary_left[$i]}" "${boundary_right[$i]}"
   done
   echo
   return 0
