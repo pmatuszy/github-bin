@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261202.194846 - 70mai GPX: compute tz_corr for the journey's actual date (fixes 1h DST mismatch on winter clips) and prefer journey-local clock bias
 # v. 20261202.103354 - merge boundaries & seam summary: align min and s (and h) in fixed columns for readability
 # v. 20261202.103058 - 70mai GPX: clearly show GPS/tracks search directory (with all subdirs and source) in run settings, group plan, missing-GPX offer, and GPX creation
 # v. 20261202.102733 - join/seam preview: select which join(s) to view + highlight 70mai EV* event clips in yellow with explanation
@@ -178,6 +179,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.02 - v. 0.15.176 - 70mai GPX: dashcam_local_epoch_tz_corr() used a hardcoded summer date (2026-09-26, CEST/UTC+2), so winter-time journeys (e.g. Oct 30, CET/UTC+1) had file_epoch shifted by 1 hour vs. clip start epochs and dropped all points ("no points in this journey"). Now computes tz_corr on the journey's own date/time and prefers samples near the journey (±10 min) when estimating log-clock bias so nearby DST switches cannot skew the offset.
 # 2026.12.02 - v. 0.15.175 - Align min and s (and h when >=1h) into fixed columns in "Merge boundaries in output" and "Seam times in output" tables so 1min/10min and 0s/15s stay vertically aligned.
 # 2026.12.02 - v. 0.15.174 - Clearly show the GPS/tracks directory (and that all subdirs are searched, plus its source: --gps-dir or [tracks-location] in video-pgm-geotag-missing-media.conf) in Run settings, per-group GPS plan, the missing-GPX batch offer, and GPX creation (together with the matched GPSData*.txt subdirectories).
 # 2026.12.02 - v. 0.15.173 - Pre-merge join preview ([1]) and post-merge seam preview ([p]/post-merge) now let you select which join(s)/seam(s) to view when there are 2+ joins (numbered list; Enter/a for all, or e.g. 3, 1,4, 2-5, 1-2,6; [p] after playing jumps back to pick other join(s)). Joins and INPUT lines involving a 70mai EV* event clip are tagged with why (event recording / pre-roll overlap) and highlighted in bold yellow when colors are enabled.
@@ -8302,13 +8304,14 @@ print_dashcam_gpx_suggestion() {
   fi
 }
 
-# Clock fields → Unix time in the machine's local timezone (same reading as date -d).
+# Clock fields → Unix time in the machine's local timezone on the journey's date (same DST as date -d).
 # tz_corr = local epoch of a civil time minus that civil time read as UTC.
 dashcam_local_epoch_tz_corr() {
-  local local_noon utc_noon
-  local_noon=$(date -d "2026-09-26 12:00:00" +%s) || return 1
-  utc_noon=$(date -u -d "2026-09-26 12:00:00" +%s) || return 1
-  printf '%s\n' "$(( local_noon - utc_noon ))"
+  local d="${1:-20260926}" t="${2:-120000}" iso local_ep utc_ep
+  iso="${d:0:4}-${d:4:2}-${d:6:2} ${t:0:2}:${t:2:2}:${t:4:2}"
+  local_ep=$(date -d "$iso" +%s) || return 1
+  utc_ep=$(date -u -d "$iso" +%s) || return 1
+  printf '%s\n' "$(( local_ep - utc_ep ))"
 }
 
 # A hole of this many seconds between a clip's real length and the next filename
@@ -8557,7 +8560,7 @@ dashcam_write_gpx_span() {
   dashcam_print_gps_log_dirs "${logs[@]}"
   first_epoch=$(gopro_datetime_to_epoch "$first_date" "$first_time") || return 1
   last_epoch=$(gopro_datetime_to_epoch "$last_date" "$last_time") || return 1
-  tz_corr=$(dashcam_local_epoch_tz_corr) || return 1
+  tz_corr=$(dashcam_local_epoch_tz_corr "$first_date" "$first_time") || return 1
   for f in "${logs[@]}"; do
     log_bytes=$(( log_bytes + $(file_size_bytes "$f" 2>/dev/null || echo 0) ))
   done
@@ -8687,20 +8690,31 @@ dashcam_write_gpx_span() {
       delta = ts - file_epoch
       pts[ts] = lat SUBSEP lon
       deltas[++nd] = delta
+      if (file_epoch >= first_epoch - 600 && file_epoch <= last_epoch + 600) {
+        deltas_jour[++nd_jour] = delta
+      }
     }
     END {
       if (nd < 1) {
         print "0"
         exit 0
       }
+      # Prefer samples from this journey (±10 min) so a DST switch or clock jump
+      # earlier in the ±36 h window cannot skew the log-clock bias.
+      if (nd_jour >= 10) {
+        for (i = 1; i <= nd_jour; i++) ord[i] = deltas_jour[i]
+        nd_use = nd_jour
+      } else {
+        for (i = 1; i <= nd; i++) ord[i] = deltas[i]
+        nd_use = nd
+      }
       # Median of (log time − filename start). Samples sit 0–60s into a clip.
-      for (i = 1; i <= nd; i++) ord[i] = deltas[i]
-      sort_n(ord, nd, 1)
-      mid = int((nd + 1) / 2)
+      sort_n(ord, nd_use, 1)
+      mid = int((nd_use + 1) / 2)
       median = ord[mid]
       nb = 0
-      for (i = 1; i <= nd; i++) {
-        if (abs(deltas[i] - median) <= 180) near[++nb] = deltas[i]
+      for (i = 1; i <= nd_use; i++) {
+        if (abs(ord[i] - median) <= 180) near[++nb] = ord[i]
       }
       if (nb < 1) {
         print "0"
