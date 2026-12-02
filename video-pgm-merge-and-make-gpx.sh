@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261202.102733 - join/seam preview: select which join(s) to view + highlight 70mai EV* event clips in yellow with explanation
 # v. 20261201.214200 - 70mai: dual-hole join uses 2 s (not 60 s align); standalone list marks when next is already in a merge group
 # v. 20261201.213030 - chapter plan: drop the triple per-file "Chapter plan" counter; 70mai grouping uses its own phase
 # v. 20261201.212425 - 70mai: split a journey only when front and back both have a hole near the same time
@@ -175,6 +176,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.02 - v. 0.15.173 - Pre-merge join preview ([1]) and post-merge seam preview ([p]/post-merge) now let you select which join(s)/seam(s) to view when there are 2+ joins (numbered list; Enter/a for all, or e.g. 3, 1,4, 2-5, 1-2,6; [p] after playing jumps back to pick other join(s)). Joins and INPUT lines involving a 70mai EV* event clip are tagged with why (event recording / pre-roll overlap) and highlighted in bold yellow when colors are enabled.
 # 2026.12.01 - v. 0.15.172 - 70mai: when testing whether the next clip is the first after a dual hole, use a 2 s window — not PGM_DASHCAM_DUAL_HOLE_ALIGN_SEC (60 s). The wide window was for matching front to back holes only; reusing it at join time left many 0 s-gap clips as standalones. Standalone list notes when the next same-camera file is already in a merge group; legend clarifies 70mai needs sequence +1 / start gap, not Contour’s ≤12 s rule.
 # 2026.12.01 - v. 0.15.171 - Chapter plan no longer runs three per-file "Chapter plan" counters (find merges / skip covered / collect pieces). Those passes are quiet; 70mai grouping uses phase "70mai journeys". Media tags still advance by 12 (exiftool batch size).
 # 2026.12.01 - v. 0.15.170 - 70mai: a journey splits at a hole only when front and back both show one near the same time (PGM_DASHCAM_DUAL_HOLE_SEC, default 10 s). A hole on one camera alone stays in the same journey (glitch). Refines v. 0.15.169.
@@ -611,7 +613,8 @@ Merge behaviour:
     (single-key Y/N/A/M/E/1/Q, no Enter — like rename.sh). [1] Preview joins is
     the default; after a preview, [Y] Merge (or remux) becomes the default.
     [m] merges all remaining groups (asks output date/time for each first).
-    [1] previews each join: ffmpeg stitches last 2s of clip N + first 2s of N+1
+    [1] previews joins (for 2+ joins, lets you view all or select specific joins
+    such as 3, 1,4, or 2-5): ffmpeg stitches last 2s of clip N + first 2s of N+1
     into one .pgm_join_preview_NN_DELETE_ME.mp4 beside the inputs, plays that
     single clip, then deletes it when you continue (kept for repeat). Leftove
     DELETE_ME files from a killed or restarted run are removed at the next start.
@@ -1440,16 +1443,20 @@ pgm_ts() {
   date '+[ %Y.%m.%d %H:%M:%S ]'
 }
 
-# Interactive prompts: green question text; timestamp from pgm_ts stays uncolored (white/normal).
+# Interactive prompts: green question text; bold yellow for 70mai EV* event highlights;
+# timestamp from pgm_ts stays uncolored (white/normal).
 PGM_USE_COLORS=0
 PGM_C_G=""
+PGM_C_Y=""
 PGM_C_0=""
 
 pgm_init_colors() {
   PGM_C_G=""
+  PGM_C_Y=""
   PGM_C_0=""
   if (( PGM_USE_COLORS )) && [[ -t 1 ]] && [[ -z "${NO_COLOR:-}" ]]; then
     PGM_C_G=$'\033[32m'
+    PGM_C_Y=$'\033[1;33m'
     PGM_C_0=$'\033[0m'
   else
     PGM_USE_COLORS=0
@@ -1457,6 +1464,54 @@ pgm_init_colors() {
   SCRIPT_USE_COLORS=${PGM_USE_COLORS:-0}
   if declare -F script_colors_init >/dev/null 2>&1; then
     script_colors_init
+  fi
+}
+
+# True when basename is a 70mai EV* event clip (emergency/impact recording).
+pgm_is_ev_clip_basename() {
+  local base="${1##*/}"
+  [[ "$base" =~ ^[Ee][Vv][0-9]{8}-[0-9]{6}-[0-9]{6}[A-Za-z]\.[Mm][Pp]4$ ]]
+}
+
+# Short tag for a join between $1 (left) and $2 (right) when either side is an EV* event clip.
+# Prints the tag and returns 0 when EV is involved; prints nothing and returns 1 otherwise.
+pgm_ev_join_tag() {
+  local left_ev=0 right_ev=0
+  pgm_is_ev_clip_basename "${1:-}" && left_ev=1
+  pgm_is_ev_clip_basename "${2:-}" && right_ev=1
+  if (( right_ev )); then
+    printf '[EV event clip — may repeat end of previous clip]'
+    return 0
+  elif (( left_ev )); then
+    printf '[EV event clip]'
+    return 0
+  fi
+  return 1
+}
+
+# One-line explanation printed under a per-join / per-seam header when EV* is involved.
+pgm_ev_join_detail_line() {
+  local left_ev=0 right_ev=0
+  pgm_is_ev_clip_basename "${1:-}" && left_ev=1
+  pgm_is_ev_clip_basename "${2:-}" && right_ev=1
+  if (( right_ev )); then
+    printf 'EV event clip (70mai emergency recording — pre-roll overlap is checked and trimmed)'
+    return 0
+  elif (( left_ev )); then
+    printf 'EV event clip (70mai emergency/impact recording)'
+    return 0
+  fi
+  return 1
+}
+
+# Legend line shown under a join/seam list when at least one row involves an EV* clip.
+pgm_print_ev_join_legend() {
+  if (( PGM_USE_COLORS )); then
+    printf '  %sYellow = join involves a 70mai EV* event clip (emergency/impact recording;%s\n' "$PGM_C_Y" "$PGM_C_0"
+    printf '  %swhen EV is on the right, the camera\x27s pre-roll overlap is trimmed at the join).%s\n' "$PGM_C_Y" "$PGM_C_0"
+  else
+    echo "  [EV] = join involves a 70mai EV* event clip (emergency/impact recording;"
+    echo "  when EV is on the right, the camera's pre-roll overlap is trimmed at the join)."
   fi
 }
 
@@ -2357,6 +2412,72 @@ print_merge_seam_times_summary() {
   return 0
 }
 
+# Parse a join/seam selection spec into 0-based indices (ascending, unique).
+# $1 = spec (e.g. a / all / 3 / 1,4 / 1 4 / 2-5 / 1-2,5); $2 = total count (>=1);
+# $3 = nameref for 0-based indices array. Returns 0 on success, 1 on invalid spec.
+pgm_parse_join_selection_spec() {
+  local spec="$1" n="$2"
+  local -n _pgm_join_idx=$3
+  local token a b i tmp
+  local -a raw=() parts=() sorted_idx=()
+  local -A seen=()
+
+  _pgm_join_idx=()
+  [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 )) || return 1
+  spec="${spec#"${spec%%[![:space:]]*}"}"
+  spec="${spec%"${spec##*[![:space:]]}"}"
+  spec="${spec,,}"
+  [[ -n "$spec" ]] || return 1
+
+  if [[ "$spec" == "a" || "$spec" == "all" ]]; then
+    for (( i = 0; i < n; i++ )); do
+      _pgm_join_idx+=("$i")
+    done
+    return 0
+  fi
+
+  # Normalize spaces around hyphens (e.g. "2 - 4" -> "2-4") and split on commas/whitespace.
+  spec=$(printf '%s' "$spec" | sed -E 's/[[:space:]]*-[[:space:]]*/-/g; s/[[:space:],]+/,/g; s/^,//; s/,$//')
+  [[ -n "$spec" ]] || return 1
+
+  IFS=',' read -r -a parts <<< "$spec"
+  (( ${#parts[@]} > 0 )) || return 1
+  for token in "${parts[@]}"; do
+    [[ -n "$token" ]] || return 1
+    if [[ "$token" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+      a=$(( 10#${BASH_REMATCH[1]} ))
+      b=$(( 10#${BASH_REMATCH[2]} ))
+      if (( a > b )); then
+        tmp=$a; a=$b; b=$tmp
+      fi
+      if (( a < 1 || b > n )); then
+        return 1
+      fi
+      for (( i = a; i <= b; i++ )); do
+        raw+=("$(( i - 1 ))")
+      done
+    elif [[ "$token" =~ ^([0-9]+)$ ]]; then
+      a=$(( 10#${BASH_REMATCH[1]} ))
+      if (( a < 1 || a > n )); then
+        return 1
+      fi
+      raw+=("$(( a - 1 ))")
+    else
+      return 1
+    fi
+  done
+  (( ${#raw[@]} > 0 )) || return 1
+  for i in "${raw[@]}"; do
+    [[ -n "${seen[$i]:-}" ]] && continue
+    seen[$i]=1
+    _pgm_join_idx+=("$i")
+  done
+  mapfile -t sorted_idx < <(printf '%s\n' "${_pgm_join_idx[@]}" | LC_ALL=C sort -n)
+  _pgm_join_idx=("${sorted_idx[@]}")
+  (( ${#_pgm_join_idx[@]} >= 1 )) || return 1
+  return 0
+}
+
 # Return 2 if user quits from a prompt.
 # Optional leading --force plays even when seam preview was turned off for this run.
 prompt_seam_terminal_previews() {
@@ -2368,8 +2489,9 @@ prompt_seam_terminal_previews() {
   local output_file="$1"
   shift
   local -a files=("$@")
-  local -a boundary_times=() boundary_left=() boundary_right=()
-  local player i choice seam_num total_seams ord pos clock clip_total skip_rest=0
+  local -a boundary_times=() boundary_left=() boundary_right=() sel_seams=()
+  local player i choice seam_num total_seams ord pos clock clip_total
+  local skip_rest=0 pick_again=0 spec sel_pos sel_total num_w
 
   if (( SEAM_PREVIEW_SKIP_RUN && ! force )); then
     return 0
@@ -2397,20 +2519,29 @@ prompt_seam_terminal_previews() {
   echo "Each clip starts ${PGM_SEAM_PREVIEW_BEFORE}s before the join, ${PGM_SEAM_PREVIEW_AFTER}s after (${clip_total}s total)."
   echo
 
-  for (( i = 0; i < total_seams; i++ )); do
-    seam_num=$(( i + 1 ))
+  if (( total_seams == 1 )); then
+    local ev_detail=""
+    i=0
+    seam_num=1
     ord="$(pgm_ordinal_seam_label "$seam_num")"
     pos="$(format_output_timeline_pos "${boundary_times[$i]}")"
     clock="$(format_output_timeline_clock "${boundary_times[$i]}")"
+    ev_detail=$(pgm_ev_join_detail_line "${boundary_left[$i]}" "${boundary_right[$i]}" 2>/dev/null) || ev_detail=""
 
-    echo "--- ${ord} seam (${seam_num} of ${total_seams}) ---"
-    echo "  ${boundary_left[$i]} | ${boundary_right[$i]}  at  ${clock}  (${pos})"
+    echo "--- ${ord} seam (1 of 1) ---"
+    if [[ -n "$ev_detail" ]] && (( PGM_USE_COLORS )); then
+      printf '  %s%s | %s  at  %s  (%s)%s\n' \
+        "$PGM_C_Y" "${boundary_left[$i]}" "${boundary_right[$i]}" "$clock" "$pos" "$PGM_C_0"
+      printf '  %s%s%s\n' "$PGM_C_Y" "$ev_detail" "$PGM_C_0"
+    else
+      echo "  ${boundary_left[$i]} | ${boundary_right[$i]}  at  ${clock}  (${pos})"
+      [[ -n "$ev_detail" ]] && echo "  ${ev_detail}"
+    fi
     echo
     pgm_print_question "Play ${ord} seam in terminal (at ${clock})?"
     pgm_arrow_menu y \
       "y|Play output at this seam (${PGM_SEAM_PREVIEW_BEFORE}s before join, ${clip_total}s clip)" \
       "n|Skip this seam" \
-      "a|Skip all remaining seams" \
       "s|Never play seams for the rest of this run" \
       "q|Quit"
     choice="$REPLY"
@@ -2425,12 +2556,155 @@ prompt_seam_terminal_previews() {
           pgm_arrow_menu n \
             "y|Repeat ${ord} seam preview (at ${clock})" \
             "n|Continue" \
-            "a|Skip all remaining seams" \
             "s|Never play seams for the rest of this run" \
             "q|Quit"
           choice="$REPLY"
           case "$choice" in
             y) continue ;;
+            n) break ;;
+            s)
+              SEAM_PREVIEW_SKIP_RUN=1
+              echo "$(pgm_ts) Seam preview off for the rest of this run."
+              break
+              ;;
+            q) return 2 ;;
+          esac
+        done
+        ;;
+      n) ;;
+      s)
+        SEAM_PREVIEW_SKIP_RUN=1
+        echo "$(pgm_ts) Seam preview off for the rest of this run."
+        ;;
+      q) return 2 ;;
+    esac
+  else
+    num_w=${#total_seams}
+    (( num_w < 2 )) && num_w=2
+    local has_ev_seams=0 ev_tag="" ev_detail="" row_line=""
+    while true; do
+      sel_seams=()
+      has_ev_seams=0
+      echo "  Seams in output (${total_seams}):"
+      for (( i = 0; i < total_seams; i++ )); do
+        clock="$(format_output_timeline_clock "${boundary_times[$i]}")"
+        ev_tag=$(pgm_ev_join_tag "${boundary_left[$i]}" "${boundary_right[$i]}" 2>/dev/null) || ev_tag=""
+        if [[ -n "$ev_tag" ]]; then
+          has_ev_seams=1
+          printf -v row_line '  %*d) %s  %s | %s  %s' \
+            "$num_w" "$(( i + 1 ))" "$clock" "${boundary_left[$i]}" "${boundary_right[$i]}" "$ev_tag"
+          if (( PGM_USE_COLORS )); then
+            printf '%s%s%s\n' "$PGM_C_Y" "$row_line" "$PGM_C_0"
+          else
+            printf '%s\n' "$row_line"
+          fi
+        else
+          printf '  %*d) %s  %s | %s\n' \
+            "$num_w" "$(( i + 1 ))" "$clock" "${boundary_left[$i]}" "${boundary_right[$i]}"
+        fi
+      done
+      if (( has_ev_seams )); then
+        echo
+        pgm_print_ev_join_legend
+      fi
+      echo
+      echo "  Examples: 3   1,3   2-4   1-2,5   Enter or [a] all"
+      echo "  [n] skip all seams   [s] never play seams for rest of run   [q] quit"
+      echo
+      while true; do
+        flush_stdin
+        if (( PGM_USE_COLORS )); then
+          printf '%s %s%s%s ' "$(pgm_ts)" "$PGM_C_G" "View which seam(s)? [all]:" "$PGM_C_0"
+        else
+          printf '%s %s ' "$(pgm_ts)" "View which seam(s)? [all]:"
+        fi
+        if ! IFS= read -r spec; then
+          skip_rest=1
+          break
+        fi
+        spec="${spec#"${spec%%[![:space:]]*}"}"
+        spec="${spec%"${spec##*[![:space:]]}"}"
+        if [[ -z "$spec" || "${spec,,}" == "a" || "${spec,,}" == "all" ]]; then
+          pgm_parse_join_selection_spec "all" "$total_seams" sel_seams
+          break
+        fi
+        case "${spec,,}" in
+          n|none|c|cancel)
+            echo "$(pgm_ts) Skipping seam previews."
+            skip_rest=1
+            break
+            ;;
+          s)
+            SEAM_PREVIEW_SKIP_RUN=1
+            echo "$(pgm_ts) Seam preview off for the rest of this run."
+            skip_rest=1
+            break
+            ;;
+          q|quit)
+            return 2
+            ;;
+        esac
+        if pgm_parse_join_selection_spec "$spec" "$total_seams" sel_seams; then
+          break
+        fi
+        echo "$(pgm_ts) I do not understand \"${spec}\". Use 1-${total_seams} (e.g. 2, 1-3, 1,4), Enter/a for all, n to skip, s for off, q to quit."
+      done
+      (( skip_rest )) && break
+
+      echo
+      pick_again=0
+      skip_rest=0
+      sel_total=${#sel_seams[@]}
+      for (( sel_pos = 0; sel_pos < sel_total; sel_pos++ )); do
+        i="${sel_seams[sel_pos]}"
+        seam_num=$(( i + 1 ))
+        ord="$(pgm_ordinal_seam_label "$seam_num")"
+        pos="$(format_output_timeline_pos "${boundary_times[$i]}")"
+        clock="$(format_output_timeline_clock "${boundary_times[$i]}")"
+
+        if (( sel_total < total_seams )); then
+          echo "--- ${ord} seam (${seam_num} of ${total_seams}; selected $(( sel_pos + 1 )) of ${sel_total}) ---"
+        else
+          echo "--- ${ord} seam (${seam_num} of ${total_seams}) ---"
+        fi
+        ev_detail=$(pgm_ev_join_detail_line "${boundary_left[$i]}" "${boundary_right[$i]}" 2>/dev/null) || ev_detail=""
+        if [[ -n "$ev_detail" ]] && (( PGM_USE_COLORS )); then
+          printf '  %s%s | %s  at  %s  (%s)%s\n' \
+            "$PGM_C_Y" "${boundary_left[$i]}" "${boundary_right[$i]}" "$clock" "$pos" "$PGM_C_0"
+          printf '  %s%s%s\n' "$PGM_C_Y" "$ev_detail" "$PGM_C_0"
+        else
+          echo "  ${boundary_left[$i]} | ${boundary_right[$i]}  at  ${clock}  (${pos})"
+          [[ -n "$ev_detail" ]] && echo "  ${ev_detail}"
+        fi
+
+        while true; do
+          play_merge_seam_preview_once "$player" "$output_file" \
+            "${boundary_times[$i]}" "${boundary_left[$i]}" "${boundary_right[$i]}" \
+            "$seam_num" "$total_seams" "$ord"
+          echo
+          pgm_print_question "Repeat ${ord} seam preview (at ${clock})?"
+          local -a seam_rep_menu=( "y|Repeat ${ord} seam preview (at ${clock})" )
+          if (( sel_pos + 1 < sel_total )); then
+            seam_rep_menu+=( "n|Continue" )
+          else
+            seam_rep_menu+=( "n|Done" )
+          fi
+          seam_rep_menu+=( "p|Pick different seam(s)" )
+          if (( sel_pos + 1 < sel_total )); then
+            seam_rep_menu+=( "a|Skip all remaining seams" )
+          fi
+          seam_rep_menu+=(
+            "s|Never play seams for the rest of this run"
+            "q|Quit"
+          )
+          pgm_arrow_menu n "${seam_rep_menu[@]}"
+          choice="$REPLY"
+          case "$choice" in
+            y) continue ;;
+            p)
+              pick_again=1
+              break
+              ;;
             n) break ;;
             a)
               echo "$(pgm_ts) Skipping remaining seams."
@@ -2446,23 +2720,12 @@ prompt_seam_terminal_previews() {
             q) return 2 ;;
           esac
         done
-        ;;
-      n) ;;
-      a)
-        echo "$(pgm_ts) Skipping remaining seams."
-        skip_rest=1
-        ;;
-      s)
-        SEAM_PREVIEW_SKIP_RUN=1
-        echo "$(pgm_ts) Seam preview off for the rest of this run."
-        skip_rest=1
-        ;;
-      q)
-        return 2
-        ;;
-    esac
-    (( skip_rest )) && break
-  done
+        (( pick_again || skip_rest )) && break
+      done
+      (( pick_again )) && continue
+      break
+    done
+  fi
   echo
   print_merge_seam_times_summary "$output_file" "${files[@]}" || true
   return 0
@@ -2706,12 +2969,15 @@ play_pre_merge_join_preview_once() {
   run_video_pgm_play_terminal "$player" "${player_args[@]}" "$preview" || true
 }
 
-# Pre-merge [1]: stitch+play each join immediately (no second Y/n menu).
-# After each play: [y] repeat / [N] continue (default). Deletes DELETE_ME unless repeating.
+# Pre-merge [1]: when there are 2+ joins, let the user select which join(s) to view
+# (all, a single number, a list, or ranges like 1-3,5). Stitch+play each selected join;
+# after each play: [y] repeat / [N] continue / [p] pick different join(s) / [a] skip / [s] off / [q] quit.
+# Returns 0 if at least one join played (or join preview disabled), 1 if cancelled before playing, 2 on quit.
 prompt_pre_merge_join_previews() {
   local -a files=("$@")
+  local -a sel_joins=() join_labels=() join_gaps=()
   local player i choice join_num total_joins ord gap_note
-  local before after f d
+  local before after f d spec
   local -A jp_dirs=()
 
   if (( JOIN_PREVIEW_SKIP_RUN )); then
@@ -2753,57 +3019,197 @@ prompt_pre_merge_join_previews() {
   echo "$(pgm_ts) Join preview: last ${before}s + first ${after}s → .pgm_join_preview_NN_DELETE_ME.mp4"
   echo
 
-  local skip_rest=0
+  local max_pair_w=0 max_gap_w=0 num_w=${#total_joins} pair_txt ev_tag ev_detail row_line has_ev_joins=0
+  local -a join_ev_tags=()
+  (( num_w < 2 )) && num_w=2
   for (( i = 0; i < total_joins; i++ )); do
-    join_num=$(( i + 1 ))
-    ord="$(pgm_ordinal_seam_label "$join_num")"
+    pair_txt="${files[i]##*/} | ${files[i + 1]##*/}"
+    join_labels+=("$pair_txt")
+    (( ${#pair_txt} > max_pair_w )) && max_pair_w=${#pair_txt}
     gap_note=$(pgm_format_gap_to_next_note "${files[i]}" "${files[i + 1]}" 2>/dev/null) || gap_note=""
+    join_gaps+=("$gap_note")
+    if [[ -n "$gap_note" ]]; then
+      (( ${#gap_note} + 2 > max_gap_w )) && max_gap_w=$(( ${#gap_note} + 2 ))
+    fi
+    ev_tag=$(pgm_ev_join_tag "${files[i]}" "${files[i + 1]}" 2>/dev/null) || ev_tag=""
+    join_ev_tags+=("$ev_tag")
+    [[ -n "$ev_tag" ]] && has_ev_joins=1
+  done
 
-    echo "--- ${ord} join (${join_num} of ${total_joins}) ---"
-    echo "  ${files[i]##*/} | ${files[i + 1]##*/}"
-    [[ -n "$gap_note" ]] && echo "  ${gap_note}"
-
-    while true; do
-      play_pre_merge_join_preview_once "$player" \
-        "${files[i]}" "${files[i + 1]}" "$join_num" "$total_joins" "$ord" || true
+  local played_any=0 turned_off=0 cancelled=0 pick_again=0 skip_rest=0
+  local sel_pos sel_total gap_cell
+  while true; do
+    sel_joins=()
+    if (( total_joins == 1 )); then
+      sel_joins=(0)
+    else
+      echo "  Joins in this group (${total_joins}):"
+      for (( i = 0; i < total_joins; i++ )); do
+        gap_cell=""
+        [[ -n "${join_gaps[i]}" ]] && gap_cell="(${join_gaps[i]})"
+        ev_tag="${join_ev_tags[i]}"
+        if [[ -n "$ev_tag" ]]; then
+          if (( max_gap_w > 0 )); then
+            printf -v row_line '  %*d) %-*s  %-*s  %s' \
+              "$num_w" "$(( i + 1 ))" "$max_pair_w" "${join_labels[i]}" "$max_gap_w" "$gap_cell" "$ev_tag"
+          else
+            printf -v row_line '  %*d) %-*s  %s' \
+              "$num_w" "$(( i + 1 ))" "$max_pair_w" "${join_labels[i]}" "$ev_tag"
+          fi
+          if (( PGM_USE_COLORS )); then
+            printf '%s%s%s\n' "$PGM_C_Y" "$row_line" "$PGM_C_0"
+          else
+            printf '%s\n' "$row_line"
+          fi
+        elif [[ -n "$gap_cell" ]]; then
+          printf '  %*d) %-*s  %s\n' \
+            "$num_w" "$(( i + 1 ))" "$max_pair_w" "${join_labels[i]}" "$gap_cell"
+        else
+          printf '  %*d) %s\n' "$num_w" "$(( i + 1 ))" "${join_labels[i]}"
+        fi
+      done
+      if (( has_ev_joins )); then
+        echo
+        pgm_print_ev_join_legend
+      fi
       echo
-      pgm_print_question "Repeat ${ord} join preview?"
-      pgm_arrow_menu n \
-        "y|Repeat" \
-        "n|Continue" \
-        "a|Skip all remaining joins" \
-        "s|Never play join previews for the rest of this run" \
-        "q|Quit"
-      choice="$REPLY"
-      case "$choice" in
-        y) continue ;;
-        a)
-          echo "$(pgm_ts) Skipping remaining joins."
-          skip_rest=1
+      echo "  Examples: 3   1,3   2-4   1-2,5   Enter or [a] all"
+      echo "  [c] back to group menu   [s] off for rest of run   [q] quit"
+      echo
+      while true; do
+        flush_stdin
+        if (( PGM_USE_COLORS )); then
+          printf '%s %s%s%s ' "$(pgm_ts)" "$PGM_C_G" "View which join(s)? [all]:" "$PGM_C_0"
+        else
+          printf '%s %s ' "$(pgm_ts)" "View which join(s)? [all]:"
+        fi
+        if ! IFS= read -r spec; then
+          cancelled=1
           break
-          ;;
-        s)
-          JOIN_PREVIEW_SKIP_RUN=1
-          echo "$(pgm_ts) Join preview off for the rest of this run."
-          skip_rest=1
+        fi
+        spec="${spec#"${spec%%[![:space:]]*}"}"
+        spec="${spec%"${spec##*[![:space:]]}"}"
+        if [[ -z "$spec" || "${spec,,}" == "a" || "${spec,,}" == "all" ]]; then
+          pgm_parse_join_selection_spec "all" "$total_joins" sel_joins
           break
-          ;;
-        q)
-          pgm_join_preview_cleanup
-          trap video_merge_ctrl_c INT
-          echo "$(pgm_ts) Quit."
-          return 2
-          ;;
-        n|*) break ;;
-      esac
+        fi
+        case "${spec,,}" in
+          c|cancel|n|none)
+            echo "$(pgm_ts) Returning to group menu."
+            cancelled=1
+            break
+            ;;
+          s)
+            JOIN_PREVIEW_SKIP_RUN=1
+            turned_off=1
+            echo "$(pgm_ts) Join preview off for the rest of this run."
+            break
+            ;;
+          q|quit)
+            pgm_join_preview_cleanup
+            trap video_merge_ctrl_c INT
+            echo "$(pgm_ts) Quit."
+            return 2
+            ;;
+        esac
+        if pgm_parse_join_selection_spec "$spec" "$total_joins" sel_joins; then
+          break
+        fi
+        echo "$(pgm_ts) I do not understand \"${spec}\". Use 1-${total_joins} (e.g. 2, 1-3, 1,4), Enter/a for all, c for back, s for off, q for quit."
+      done
+      (( cancelled || turned_off )) && break
+    fi
+
+    echo
+    pick_again=0
+    skip_rest=0
+    sel_total=${#sel_joins[@]}
+    for (( sel_pos = 0; sel_pos < sel_total; sel_pos++ )); do
+      i="${sel_joins[sel_pos]}"
+      join_num=$(( i + 1 ))
+      ord="$(pgm_ordinal_seam_label "$join_num")"
+      gap_note="${join_gaps[i]}"
+
+      if (( sel_total < total_joins )); then
+        echo "--- ${ord} join (${join_num} of ${total_joins}; selected $(( sel_pos + 1 )) of ${sel_total}) ---"
+      else
+        echo "--- ${ord} join (${join_num} of ${total_joins}) ---"
+      fi
+      ev_detail=$(pgm_ev_join_detail_line "${files[i]}" "${files[i + 1]}" 2>/dev/null) || ev_detail=""
+      if [[ -n "$ev_detail" ]] && (( PGM_USE_COLORS )); then
+        printf '  %s%s%s\n' "$PGM_C_Y" "${join_labels[i]}" "$PGM_C_0"
+        [[ -n "$gap_note" ]] && printf '  %s%s%s\n' "$PGM_C_Y" "$gap_note" "$PGM_C_0"
+        printf '  %s%s%s\n' "$PGM_C_Y" "$ev_detail" "$PGM_C_0"
+      else
+        echo "  ${join_labels[i]}"
+        [[ -n "$gap_note" ]] && echo "  ${gap_note}"
+        [[ -n "$ev_detail" ]] && echo "  ${ev_detail}"
+      fi
+
+      while true; do
+        play_pre_merge_join_preview_once "$player" \
+          "${files[i]}" "${files[i + 1]}" "$join_num" "$total_joins" "$ord" || true
+        played_any=1
+        echo
+        pgm_print_question "Repeat ${ord} join preview?"
+        local -a rep_menu=( "y|Repeat" )
+        if (( sel_pos + 1 < sel_total )); then
+          rep_menu+=( "n|Continue" )
+        else
+          rep_menu+=( "n|Done (back to group menu)" )
+        fi
+        if (( total_joins >= 2 )); then
+          rep_menu+=( "p|Pick different join(s)" )
+        fi
+        if (( sel_pos + 1 < sel_total )); then
+          rep_menu+=( "a|Skip all remaining joins" )
+        fi
+        rep_menu+=(
+          "s|Never play join previews for the rest of this run"
+          "q|Quit"
+        )
+        pgm_arrow_menu n "${rep_menu[@]}"
+        choice="$REPLY"
+        case "$choice" in
+          y) continue ;;
+          p)
+            pick_again=1
+            break
+            ;;
+          a)
+            echo "$(pgm_ts) Skipping remaining joins."
+            skip_rest=1
+            break
+            ;;
+          s)
+            JOIN_PREVIEW_SKIP_RUN=1
+            turned_off=1
+            echo "$(pgm_ts) Join preview off for the rest of this run."
+            skip_rest=1
+            break
+            ;;
+          q)
+            pgm_join_preview_cleanup
+            trap video_merge_ctrl_c INT
+            echo "$(pgm_ts) Quit."
+            return 2
+            ;;
+          n|*) break ;;
+        esac
+      done
+      pgm_join_preview_cleanup
+      (( pick_again || skip_rest )) && break
     done
-    pgm_join_preview_cleanup
-    (( skip_rest )) && break
+    (( pick_again )) && continue
+    break
   done
   pgm_join_preview_cleanup
   trap video_merge_ctrl_c INT
   echo
-  return 0
+  if (( played_any || turned_off )); then
+    return 0
+  fi
+  return 1
 }
 
 # One line: part label (if any), basename, size (no trailing newline).
@@ -2918,7 +3324,7 @@ PGM_IO_SEP="  "
 # Plain text of the one-line form (for width checks). Sets PGM_IO_LINE_TEXT.
 pgm_io_input_line_text() {
   local part_lbl="$1" f="$2" gap_note="${3:-}"
-  local base="${f##*/}" sz dur dur_disp size_s gap_disp=""
+  local base="${f##*/}" sz dur dur_disp size_s gap_disp="" ev_disp=""
   sz=$(file_size_bytes "$f")
   size_s="$(format_bytes_human_aligned "$sz")"
   if dur=$(ffprobe_duration_seconds "$f" 2>/dev/null) && [[ -n "$dur" ]]; then
@@ -2927,14 +3333,18 @@ pgm_io_input_line_text() {
     dur_disp="—"
   fi
   [[ -n "$gap_note" ]] && gap_disp="  ${gap_note}"
-  printf -v PGM_IO_LINE_TEXT '  %-*s %-*s  %s  %s%s' \
-    "$PGM_IO_PART_W" "$part_lbl" "$PGM_IO_NAME_W" "$base" "$size_s" "$dur_disp" "$gap_disp"
+  if pgm_is_ev_clip_basename "$base"; then
+    ev_disp="  [EV event clip]"
+  fi
+  printf -v PGM_IO_LINE_TEXT '  %-*s %-*s  %s  %s%s%s' \
+    "$PGM_IO_PART_W" "$part_lbl" "$PGM_IO_NAME_W" "$base" "$size_s" "$dur_disp" "$gap_disp" "$ev_disp"
 }
 
 # Optional $3 = gap suffix already formatted (e.g. "gap +25 s (confident)").
 pgm_io_input_line() {
   local part_lbl="$1" f="$2" gap_note="${3:-}"
-  local base="${f##*/}" sz dur dur_disp size_s gap_disp=""
+  local base="${f##*/}" sz dur dur_disp size_s gap_disp="" ev_disp="" is_ev=0
+  local line1="" line2=""
   sz=$(file_size_bytes "$f")
   size_s="$(format_bytes_human_aligned "$sz")"
   if dur=$(ffprobe_duration_seconds "$f" 2>/dev/null) && [[ -n "$dur" ]]; then
@@ -2943,13 +3353,29 @@ pgm_io_input_line() {
     dur_disp="—"
   fi
   [[ -n "$gap_note" ]] && gap_disp="  ${gap_note}"
+  if pgm_is_ev_clip_basename "$base"; then
+    is_ev=1
+    ev_disp="  [EV event clip]"
+  fi
   if (( ! PGM_IO_WRAP )); then
-    printf '  %-*s %-*s  %s  %s%s\n' \
-      "$PGM_IO_PART_W" "$part_lbl" "$PGM_IO_NAME_W" "$base" "$size_s" "$dur_disp" "$gap_disp"
+    printf -v line1 '  %-*s %-*s  %s  %s%s%s' \
+      "$PGM_IO_PART_W" "$part_lbl" "$PGM_IO_NAME_W" "$base" "$size_s" "$dur_disp" "$gap_disp" "$ev_disp"
+    if (( is_ev && PGM_USE_COLORS )); then
+      printf '%s%s%s\n' "$PGM_C_Y" "$line1" "$PGM_C_0"
+    else
+      printf '%s\n' "$line1"
+    fi
     return 0
   fi
-  printf '  %-*s %s\n' "$PGM_IO_PART_W" "$part_lbl" "$base"
-  printf '  %-*s%s%s  %s%s\n' "$PGM_IO_LAB_W" "" "$PGM_IO_SEP" "$size_s" "$dur_disp" "$gap_disp"
+  printf -v line1 '  %-*s %s%s' "$PGM_IO_PART_W" "$part_lbl" "$base" "$ev_disp"
+  printf -v line2 '  %-*s%s%s  %s%s' "$PGM_IO_LAB_W" "" "$PGM_IO_SEP" "$size_s" "$dur_disp" "$gap_disp"
+  if (( is_ev && PGM_USE_COLORS )); then
+    printf '%s%s%s\n' "$PGM_C_Y" "$line1" "$PGM_C_0"
+    printf '%s%s%s\n' "$PGM_C_Y" "$line2" "$PGM_C_0"
+  else
+    printf '%s\n' "$line1"
+    printf '%s\n' "$line2"
+  fi
 }
 
 # Seconds from prev end (start+duration) to next start. Prints the integer delta.
@@ -4314,11 +4740,13 @@ prompt_contour_normalize_merge() {
     choice="$REPLY"
     case "$choice" in
       1)
-        prompt_pre_merge_join_previews "${files[@]}"
-        join_rc=$?
+        join_rc=0
+        prompt_pre_merge_join_previews "${files[@]}" || join_rc=$?
         (( join_rc == 2 )) && return 2
-        previewed=1
-        PGM_MERGE_GROUP_JOIN_PREVIEWED=1
+        if (( join_rc == 0 )); then
+          previewed=1
+          PGM_MERGE_GROUP_JOIN_PREVIEWED=1
+        fi
         continue
         ;;
       y) return 0 ;;
@@ -10571,8 +10999,12 @@ prompt_merge_group_action() {
         echo "$(pgm_ts) Also: audio/time_base differ — preview joins before remuxing."
       fi
       # Preview joins first (default until previewed); after a preview, default to merge/remux.
+      local join_hint="last ${PGM_JOIN_PREVIEW_BEFORE:-2}s + first ${PGM_JOIN_PREVIEW_AFTER:-2}s"
+      if (( ${#files[@]} >= 3 )); then
+        join_hint="all or select, ${join_hint}"
+      fi
       suspect_menu=(
-        "1|Preview joins first (recommended) — last ${PGM_JOIN_PREVIEW_BEFORE:-2}s + first ${PGM_JOIN_PREVIEW_AFTER:-2}s"
+        "1|Preview joins first (recommended) — ${join_hint}"
       )
       if [[ "${PGM_MERGE_GROUP_NEEDS_NORMALIZE:-0}" == 1 ]]; then
         suspect_menu+=( "m|Remux (video copy + AAC) then merge this suspected group" )
@@ -10611,15 +11043,19 @@ prompt_merge_group_action() {
     local -a merge_menu=()
     [[ "${PGM_MERGE_GROUP_NEEDS_NORMALIZE:-0}" == 1 ]] && needs_norm=1
     # Preview joins first (default until previewed); after a preview, default to merge/remux.
+    local join_hint="last ${PGM_JOIN_PREVIEW_BEFORE:-2}s + first ${PGM_JOIN_PREVIEW_AFTER:-2}s"
+    if (( ${#files[@]} >= 3 )); then
+      join_hint="all or select, ${join_hint}"
+    fi
     if (( needs_norm )); then
       echo "$(pgm_ts) Remux candidate — preview joins before rewriting chapters."
       merge_menu=(
-        "1|Preview joins first (recommended) — last ${PGM_JOIN_PREVIEW_BEFORE:-2}s + first ${PGM_JOIN_PREVIEW_AFTER:-2}s"
+        "1|Preview joins first (recommended) — ${join_hint}"
         "y|Remux (video copy + AAC, unify time_base) then merge"
       )
     else
       merge_menu=(
-        "1|Preview joins first (recommended) — last ${PGM_JOIN_PREVIEW_BEFORE:-2}s + first ${PGM_JOIN_PREVIEW_AFTER:-2}s of next"
+        "1|Preview joins first (recommended) — ${join_hint} of next"
         "y|Merge this group"
       )
     fi
@@ -11268,8 +11704,7 @@ do_merge() {
       fi
       if [[ "$action" == preview_joins ]]; then
         local join_rc=0
-        prompt_pre_merge_join_previews "${files[@]}"
-        join_rc=$?
+        prompt_pre_merge_join_previews "${files[@]}" || join_rc=$?
         if (( join_rc == 2 )); then
           PGM_MERGE_GROUP_IS_CONTOUR_SUSPECT=0
           PGM_MERGE_GROUP_CONTOUR_SUSPECT_NOTE=""
@@ -11278,7 +11713,9 @@ do_merge() {
           echo "$(pgm_ts) Quit at group ${group_num}."
           return 2
         fi
-        PGM_MERGE_GROUP_JOIN_PREVIEWED=1
+        if (( join_rc == 0 )); then
+          PGM_MERGE_GROUP_JOIN_PREVIEWED=1
+        fi
         # Back to the merge menu after preview.
         continue
       fi
