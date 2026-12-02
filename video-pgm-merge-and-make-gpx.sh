@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261202.200252 - 70mai GPX: wrap long "Reading GPS logs", "GPS / tracks dir", and "GPS: wrote" lines cleanly across multiple lines when exceeding terminal width
 # v. 20261202.194846 - 70mai GPX: compute tz_corr for the journey's actual date (fixes 1h DST mismatch on winter clips) and prefer journey-local clock bias
 # v. 20261202.103354 - merge boundaries & seam summary: align min and s (and h) in fixed columns for readability
 # v. 20261202.103058 - 70mai GPX: clearly show GPS/tracks search directory (with all subdirs and source) in run settings, group plan, missing-GPX offer, and GPX creation
@@ -179,6 +180,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.02 - v. 0.15.177 - 70mai GPX: split long "Reading GPS logs (...)" lines (and "GPS / tracks dir" / "GPS: wrote ... → ...") cleanly onto multiple indented lines when they exceed pgm_effective_line_width(), avoiding ugly mid-filename wraps.
 # 2026.12.02 - v. 0.15.176 - 70mai GPX: dashcam_local_epoch_tz_corr() used a hardcoded summer date (2026-09-26, CEST/UTC+2), so winter-time journeys (e.g. Oct 30, CET/UTC+1) had file_epoch shifted by 1 hour vs. clip start epochs and dropped all points ("no points in this journey"). Now computes tz_corr on the journey's own date/time and prefers samples near the journey (±10 min) when estimating log-clock bias so nearby DST switches cannot skew the offset.
 # 2026.12.02 - v. 0.15.175 - Align min and s (and h when >=1h) into fixed columns in "Merge boundaries in output" and "Seam times in output" tables so 1min/10min and 0s/15s stay vertically aligned.
 # 2026.12.02 - v. 0.15.174 - Clearly show the GPS/tracks directory (and that all subdirs are searched, plus its source: --gps-dir or [tracks-location] in video-pgm-geotag-missing-media.conf) in Run settings, per-group GPS plan, the missing-GPX batch offer, and GPX creation (together with the matched GPSData*.txt subdirectories).
@@ -8113,24 +8115,65 @@ dashcam_print_run_settings_gps_dirs() {
 }
 
 # Print configured GPS/tracks directory line(s) with an indent and label prefix.
+# Wraps the "(from …)" source note onto a continuation line when the full line exceeds terminal width.
 dashcam_print_gps_dirs_lines() {
   local indent="$1" prefix="${2:-GPS / tracks dir:}"
-  local path label kind exists first=1 suffix pad
+  local path label kind exists first=1 suffix pad lead full max_w cont_indent
   pad=$(printf '%*s' "${#prefix}" "")
+  max_w="$(pgm_effective_line_width)"
+  if [[ "$indent" =~ ^[[:space:]]*$ ]]; then
+    cont_indent="${indent}  "
+  else
+    cont_indent="  "
+  fi
   while IFS=$'\t' read -r path label kind exists; do
     [[ -n "$path" ]] || continue
     suffix="$label"
     (( exists )) || suffix="MISSING; ${label}"
     if (( first )); then
-      printf '%s%s %s (%s)\n' "$indent" "$prefix" "$path" "$suffix"
+      lead="$prefix"
       first=0
     else
-      printf '%s%s %s (%s)\n' "$indent" "$pad" "$path" "$suffix"
+      lead="$pad"
+    fi
+    full="${indent}${lead} ${path} (${suffix})"
+    if (( ${#full} <= max_w )); then
+      printf '%s\n' "$full"
+    else
+      printf '%s%s %s\n' "$indent" "$lead" "$path"
+      printf '%s(%s)\n' "$cont_indent" "$suffix"
     fi
   done < <(dashcam_gps_configured_dirs)
   if (( first )); then
-    printf '%s%s ., .., ../.. only (no --gps-dir or [tracks-location] configured)\n' \
-      "$indent" "$prefix"
+    full="${indent}${prefix} ., .., ../.. only (no --gps-dir or [tracks-location] configured)"
+    if (( ${#full} <= max_w )); then
+      printf '%s\n' "$full"
+    else
+      printf '%s%s ., .., ../.. only\n' "$indent" "$prefix"
+      printf '%s(no --gps-dir or [tracks-location] configured)\n' "$cont_indent"
+    fi
+  fi
+}
+
+# Print the "Reading GPS logs …" status, wrapping onto 2 or 3 lines when it exceeds terminal width.
+dashcam_print_reading_gps_logs() {
+  local n_logs="$1" human="$2" gpx_base="$3"
+  local ts max_w full line1
+  ts="$(pgm_ts)"
+  max_w="$(pgm_effective_line_width)"
+  full="${ts} Reading GPS logs (${n_logs} file(s); ${human}) for ${gpx_base}…"
+  if (( ${#full} <= max_w )); then
+    printf '%s\n' "$full"
+    return 0
+  fi
+  line1="${ts} Reading GPS logs (${n_logs} file(s); ${human})"
+  if (( ${#line1} <= max_w )); then
+    printf '%s\n' "$line1"
+    printf '  for %s…\n' "$gpx_base"
+  else
+    printf '%s Reading GPS logs (%s file(s))\n' "$ts" "$n_logs"
+    printf '  size: %s\n' "$human"
+    printf '  for:  %s…\n' "$gpx_base"
   fi
 }
 
@@ -8572,7 +8615,7 @@ dashcam_write_gpx_span() {
   work=$(mktemp -d "${TMPDIR:-/tmp}/pgm_gpx_scan.XXXXXX") || return 1
   near="${work}/near.csv"
   : >"$near"
-  echo "$(pgm_ts) Reading GPS logs (${n_logs} file(s); ${human}) for ${gpx##*/}…"
+  dashcam_print_reading_gps_logs "$n_logs" "$human" "${gpx##*/}"
   i=0
   for f in "${logs[@]}"; do
     (( i++ )) || true
@@ -8796,7 +8839,14 @@ dashcam_write_gpx_span() {
     return 1
   fi
   if mv -f -- "$tmp" "$gpx"; then
-    echo "$(pgm_ts) GPS: wrote ${nlog} points → ${gpx}"
+    local wrote_line
+    wrote_line="$(pgm_ts) GPS: wrote ${nlog} points → ${gpx}"
+    if (( ${#wrote_line} <= $(pgm_effective_line_width) )); then
+      echo "$wrote_line"
+    else
+      echo "$(pgm_ts) GPS: wrote ${nlog} points"
+      printf '  → %s\n' "$gpx"
+    fi
     pgm_stamp_file_time "$stamp_src" "$gpx"
   else
     rm -f -- "$tmp"
