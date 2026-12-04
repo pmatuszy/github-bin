@@ -1,6 +1,7 @@
 #!/bin/bash
 # v. 20261204.075100 - Panasonic HC-X handheld: detect by exiftool metadata (Device Manufacturer Panasonic, Device Model Name HC-X…) as well as filename; gap rule and "Panasonic HC-X…" label use it
 # v. 20261204.074900 - time-chain merges: metadata label is the rename label (e.g. Panasonic HC-X1600), not always Contour+2 Camera; remux message says Time-chain group
+# v. 20261204.075500 - Panasonic HC-X camcorder clips (…_Panasonic_HC-X….MP4): suggest merging only when the gap to the adjacent clip is between -1 s and +1 s (inclusive)
 # v. 20261204.074315 - Panasonic HC-X camcorder clips (…_Panasonic_HC-X….MP4): suggest merging only when the gap to the adjacent clip is exactly +1 s or -1 s
 # v. 20261202.201606 - join/seam picker: single-key shortcuts (n, q, s, c, a) act immediately on a TTY without waiting for Enter
 # v. 20261202.200252 - 70mai GPX: wrap long "Reading GPS logs", "GPS / tracks dir", and "GPS: wrote" lines cleanly across multiple lines when exceeding terminal width
@@ -186,6 +187,7 @@
 
 # 2026.12.04 - v. 0.15.181 - Panasonic HC-X handheld is recognised from exiftool metadata (Device Manufacturer Panasonic, Device Model Name HC-X…), not only from the rename.sh filename; the ±1 s gap rule and the "Panasonic HC-X…" time-chain label apply to such clips even when the name has no label. Results are cached per file.
 # 2026.12.04 - v. 0.15.180 - Time-chain merges (size-split / suspect, any rename label) write the rename label into Title/Description/Comment (e.g. "Panasonic HC-X1600", "Other Cam") instead of always "Contour+2 Camera"; bare, NVenc and Contour-labelled names keep "Contour+2 Camera". Remux prompt says "Time-chain group" instead of "Contour group".
+# 2026.12.04 - v. 0.15.182 - Panasonic HC-X gap rule widened: clips are paired only when the gap to the adjacent clip is between -1 s and +1 s inclusive (0 s included), not only exactly ±1 s.
 # 2026.12.04 - v. 0.15.179 - Panasonic HC-X camcorder clips (handheld, not split by the camera) are paired for merging only when the gap to the adjacent clip is exactly +1 s or -1 s; other gaps (including the Contour 13–45 s suspect band) are no longer suggested for these clips. Other cameras are unchanged.
 # 2026.12.02 - v. 0.15.178 - Join/seam selection prompts ("View which join(s)/seam(s)? [all]:") now act immediately on single-key shortcuts (n, q, s, c, a) on a TTY without waiting for Enter, while numbers/ranges (e.g. 3, 1-3,5) still support Backspace/Ctrl-U editing and Enter to submit.
 # 2026.12.02 - v. 0.15.177 - 70mai GPX: split long "Reading GPS logs (...)" lines (and "GPS / tracks dir" / "GPS: wrote ... → ...") cleanly onto multiple indented lines when they exceed pgm_effective_line_width(), avoiding ugly mid-filename wraps.
@@ -6592,13 +6594,13 @@ pgm_is_panasonic_hcx_clip() {
   return 1
 }
 
-# 0 when either clip is a Panasonic HC-X and the gap to the next clip is not +1 or -1 s
+# 0 when either clip is a Panasonic HC-X and the gap to the next clip is outside -1..+1 s
 # (or cannot be measured). Other cameras are never blocked here.
 pgm_panasonic_hcx_pair_blocked() {
   local prev_f="$1" next_f="$2" delta
   pgm_is_panasonic_hcx_clip "$prev_f" || pgm_is_panasonic_hcx_clip "$next_f" || return 1
   delta=$(pgm_clip_gap_to_next_sec "$prev_f" "$next_f" 2>/dev/null) || return 0
-  (( delta == 1 || delta == -1 )) && return 1
+  (( delta >= -1 && delta <= 1 )) && return 1
   return 0
 }
 
