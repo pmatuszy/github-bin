@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261204.074315 - Panasonic HC-X camcorder clips (…_Panasonic_HC-X….MP4): suggest merging only when the gap to the adjacent clip is exactly +1 s or -1 s
 # v. 20261202.201606 - join/seam picker: single-key shortcuts (n, q, s, c, a) act immediately on a TTY without waiting for Enter
 # v. 20261202.200252 - 70mai GPX: wrap long "Reading GPS logs", "GPS / tracks dir", and "GPS: wrote" lines cleanly across multiple lines when exceeding terminal width
 # v. 20261202.194846 - 70mai GPX: compute tz_corr for the journey's actual date (fixes 1h DST mismatch on winter clips) and prefer journey-local clock bias
@@ -181,6 +182,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.04 - v. 0.15.179 - Panasonic HC-X camcorder clips (handheld, not split by the camera) are paired for merging only when the gap to the adjacent clip is exactly +1 s or -1 s; other gaps (including the Contour 13–45 s suspect band) are no longer suggested for these clips. Other cameras are unchanged.
 # 2026.12.02 - v. 0.15.178 - Join/seam selection prompts ("View which join(s)/seam(s)? [all]:") now act immediately on single-key shortcuts (n, q, s, c, a) on a TTY without waiting for Enter, while numbers/ranges (e.g. 3, 1-3,5) still support Backspace/Ctrl-U editing and Enter to submit.
 # 2026.12.02 - v. 0.15.177 - 70mai GPX: split long "Reading GPS logs (...)" lines (and "GPS / tracks dir" / "GPS: wrote ... → ...") cleanly onto multiple indented lines when they exceed pgm_effective_line_width(), avoiding ugly mid-filename wraps.
 # 2026.12.02 - v. 0.15.176 - 70mai GPX: dashcam_local_epoch_tz_corr() used a hardcoded summer date (2026-09-26, CEST/UTC+2), so winter-time journeys (e.g. Oct 30, CET/UTC+1) had file_epoch shifted by 1 hour vs. clip start epochs and dropped all points ("no points in this journey"). Now computes tz_corr on the journey's own date/time and prefers samples near the journey (±10 min) when estimating log-clock bias so nearby DST switches cannot skew the offset.
@@ -6531,6 +6533,24 @@ contour_chapter_duration_allows_link() {
   awk -v p="$prev_d" -v n="$next_d" -v r="$ratio" 'BEGIN { exit !(p+0 >= r*(n+0)) }'
 }
 
+# Panasonic HC-X camcorder clips (rename.sh: YYYYMMDD_HHMMSS_-_-_Panasonic_HC-X….MP4) are handheld
+# and are not split by the camera, so a time gap is the only merge hint: pair them only at ±1 s.
+pgm_is_panasonic_hcx_clip_basename() {
+  local base="${1##*/}"
+  base="${base,,}"
+  [[ "$base" =~ ^[0-9]{8}_[0-9]{6}_.*panasonic_hc-x.*\.mp4$ ]]
+}
+
+# 0 when either clip is a Panasonic HC-X and the gap to the next clip is not +1 or -1 s
+# (or cannot be measured). Other cameras are never blocked here.
+pgm_panasonic_hcx_pair_blocked() {
+  local prev_f="$1" next_f="$2" delta
+  pgm_is_panasonic_hcx_clip_basename "$prev_f" || pgm_is_panasonic_hcx_clip_basename "$next_f" || return 1
+  delta=$(pgm_clip_gap_to_next_sec "$prev_f" "$next_f" 2>/dev/null) || return 0
+  (( delta == 1 || delta == -1 )) && return 1
+  return 0
+}
+
 # Confident Contour link: next may start TOLERANCE early … MAX_STOP after expected end.
 # Label/session is not required — a small gap alone is enough to consider the pair.
 contour_chapter_timestamps_follow() {
@@ -6538,6 +6558,7 @@ contour_chapter_timestamps_follow() {
   local delta tol max_stop
   delta=$(contour_chapter_time_delta "$prev_f" "$next_f" 2>/dev/null) || return 1
   contour_chapter_duration_allows_link "$prev_f" "$next_f" || return 1
+  pgm_panasonic_hcx_pair_blocked "$prev_f" "$next_f" && return 1
   tol="${PGM_CONTOUR_TIME_TOLERANCE_SEC:-30}"
   max_stop="${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12}"
   [[ "$tol" =~ ^[0-9]+$ ]] || tol=30
@@ -6551,6 +6572,7 @@ contour_chapter_timestamps_suspect_link() {
   local delta tol max_stop suspect_max
   delta=$(contour_chapter_time_delta "$prev_f" "$next_f" 2>/dev/null) || return 1
   contour_chapter_duration_allows_link "$prev_f" "$next_f" || return 1
+  pgm_panasonic_hcx_pair_blocked "$prev_f" "$next_f" && return 1
   tol="${PGM_CONTOUR_TIME_TOLERANCE_SEC:-30}"
   max_stop="${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12}"
   suspect_max="${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45}"
@@ -6567,6 +6589,7 @@ contour_chapter_timestamps_within_suspect_ceiling() {
   local delta tol suspect_max
   delta=$(contour_chapter_time_delta "$prev_f" "$next_f" 2>/dev/null) || return 1
   contour_chapter_duration_allows_link "$prev_f" "$next_f" || return 1
+  pgm_panasonic_hcx_pair_blocked "$prev_f" "$next_f" && return 1
   tol="${PGM_CONTOUR_TIME_TOLERANCE_SEC:-30}"
   suspect_max="${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45}"
   [[ "$tol" =~ ^[0-9]+$ ]] || tol=30
@@ -6580,6 +6603,7 @@ pgm_timestamps_follow_confident() {
   local delta tol max_stop
   delta=$(pgm_clip_gap_to_next_sec "$prev_f" "$next_f" 2>/dev/null) || return 1
   contour_chapter_duration_allows_link "$prev_f" "$next_f" || return 1
+  pgm_panasonic_hcx_pair_blocked "$prev_f" "$next_f" && return 1
   tol="${PGM_CONTOUR_TIME_TOLERANCE_SEC:-30}"
   max_stop="${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12}"
   [[ "$tol" =~ ^[0-9]+$ ]] || tol=30
@@ -6592,6 +6616,7 @@ pgm_timestamps_within_suspect_ceiling() {
   local delta tol suspect_max
   delta=$(pgm_clip_gap_to_next_sec "$prev_f" "$next_f" 2>/dev/null) || return 1
   contour_chapter_duration_allows_link "$prev_f" "$next_f" || return 1
+  pgm_panasonic_hcx_pair_blocked "$prev_f" "$next_f" && return 1
   tol="${PGM_CONTOUR_TIME_TOLERANCE_SEC:-30}"
   suspect_max="${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45}"
   [[ "$tol" =~ ^[0-9]+$ ]] || tol=30
@@ -6604,6 +6629,7 @@ pgm_timestamps_suspect_link() {
   local delta tol max_stop suspect_max
   delta=$(pgm_clip_gap_to_next_sec "$prev_f" "$next_f" 2>/dev/null) || return 1
   contour_chapter_duration_allows_link "$prev_f" "$next_f" || return 1
+  pgm_panasonic_hcx_pair_blocked "$prev_f" "$next_f" && return 1
   tol="${PGM_CONTOUR_TIME_TOLERANCE_SEC:-30}"
   max_stop="${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12}"
   suspect_max="${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45}"
