@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261204.074900 - time-chain merges: metadata label is the rename label (e.g. Panasonic HC-X1600), not always Contour+2 Camera; remux message says Time-chain group
 # v. 20261204.074315 - Panasonic HC-X camcorder clips (…_Panasonic_HC-X….MP4): suggest merging only when the gap to the adjacent clip is exactly +1 s or -1 s
 # v. 20261202.201606 - join/seam picker: single-key shortcuts (n, q, s, c, a) act immediately on a TTY without waiting for Enter
 # v. 20261202.200252 - 70mai GPX: wrap long "Reading GPS logs", "GPS / tracks dir", and "GPS: wrote" lines cleanly across multiple lines when exceeding terminal width
@@ -182,6 +183,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.04 - v. 0.15.180 - Time-chain merges (size-split / suspect, any rename label) write the rename label into Title/Description/Comment (e.g. "Panasonic HC-X1600", "Other Cam") instead of always "Contour+2 Camera"; bare, NVenc and Contour-labelled names keep "Contour+2 Camera". Remux prompt says "Time-chain group" instead of "Contour group".
 # 2026.12.04 - v. 0.15.179 - Panasonic HC-X camcorder clips (handheld, not split by the camera) are paired for merging only when the gap to the adjacent clip is exactly +1 s or -1 s; other gaps (including the Contour 13–45 s suspect band) are no longer suggested for these clips. Other cameras are unchanged.
 # 2026.12.02 - v. 0.15.178 - Join/seam selection prompts ("View which join(s)/seam(s)? [all]:") now act immediately on single-key shortcuts (n, q, s, c, a) on a TTY without waiting for Enter, while numbers/ranges (e.g. 3, 1-3,5) still support Backspace/Ctrl-U editing and Enter to submit.
 # 2026.12.02 - v. 0.15.177 - 70mai GPX: split long "Reading GPS logs (...)" lines (and "GPS / tracks dir" / "GPS: wrote ... → ...") cleanly onto multiple indented lines when they exceed pgm_effective_line_width(), avoiding ugly mid-filename wraps.
@@ -5152,6 +5154,14 @@ group_merge_description_label() {
   fb="${files[0]##*/}"
   if (( ${#files[@]} >= 2 )) && { group_is_contour_size_split "${files[@]}" \
     || group_is_contour_suspect "${files[@]}"; }; then
+    if [[ "$fb" =~ ^[0-9]{8}_[0-9]{6}_(.+)\.[mM][pP]4$ ]]; then
+      local rest="${BASH_REMATCH[1]}" label
+      label="${rest#"${rest%%[!_-]*}"}"
+      if [[ -n "$label" && "$label" != [Cc]ontour* && "$label" != NVenc* ]]; then
+        printf '%s\n' "${label//_/ }"
+        return 0
+      fi
+    fi
     printf 'Contour+2 Camera\n'
     return 0
   fi
@@ -11856,7 +11866,7 @@ do_merge() {
       elif group_prefers_ffmpeg_concat "${files[@]}" \
         && command -v ffmpeg >/dev/null 2>&1 \
         && merge_group_video_unifyable "${files[@]}"; then
-        echo "$(pgm_ts) Contour group: picture matches; audio/time_base differ — remux+concat available."
+        echo "$(pgm_ts) Time-chain group: picture matches; audio/time_base differ — remux+concat available."
         merge_group_print_fingerprint_table "${files[@]}" || true
         echo
         mergeable_blobs+=("$blob")
