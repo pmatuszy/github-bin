@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261204.075100 - Panasonic HC-X handheld: detect by exiftool metadata (Device Manufacturer Panasonic, Device Model Name HC-X…) as well as filename; gap rule and "Panasonic HC-X…" label use it
 # v. 20261204.074900 - time-chain merges: metadata label is the rename label (e.g. Panasonic HC-X1600), not always Contour+2 Camera; remux message says Time-chain group
 # v. 20261204.074315 - Panasonic HC-X camcorder clips (…_Panasonic_HC-X….MP4): suggest merging only when the gap to the adjacent clip is exactly +1 s or -1 s
 # v. 20261202.201606 - join/seam picker: single-key shortcuts (n, q, s, c, a) act immediately on a TTY without waiting for Enter
@@ -183,6 +184,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.04 - v. 0.15.181 - Panasonic HC-X handheld is recognised from exiftool metadata (Device Manufacturer Panasonic, Device Model Name HC-X…), not only from the rename.sh filename; the ±1 s gap rule and the "Panasonic HC-X…" time-chain label apply to such clips even when the name has no label. Results are cached per file.
 # 2026.12.04 - v. 0.15.180 - Time-chain merges (size-split / suspect, any rename label) write the rename label into Title/Description/Comment (e.g. "Panasonic HC-X1600", "Other Cam") instead of always "Contour+2 Camera"; bare, NVenc and Contour-labelled names keep "Contour+2 Camera". Remux prompt says "Time-chain group" instead of "Contour group".
 # 2026.12.04 - v. 0.15.179 - Panasonic HC-X camcorder clips (handheld, not split by the camera) are paired for merging only when the gap to the adjacent clip is exactly +1 s or -1 s; other gaps (including the Contour 13–45 s suspect band) are no longer suggested for these clips. Other cameras are unchanged.
 # 2026.12.02 - v. 0.15.178 - Join/seam selection prompts ("View which join(s)/seam(s)? [all]:") now act immediately on single-key shortcuts (n, q, s, c, a) on a TTY without waiting for Enter, while numbers/ranges (e.g. 3, 1-3,5) still support Backspace/Ctrl-U editing and Enter to submit.
@@ -1446,6 +1448,8 @@ PGM_HYBRID_START_MEDIA_N=0
 declare -A PGM_MEDIA_CREATEDATE_EPOCH=()
 declare -A PGM_GOPRO_MEDIA_UID=()
 declare -A PGM_FFPROBE_DUR_CACHE=()
+# Panasonic HC-X handheld check (path → 1 / 0), from filename or exiftool Device Manufacturer/Model.
+declare -A PGM_PANASONIC_HCX_CACHE=()
 # 1 while a \r progress line is active on stdout (tty).
 PGM_PROGRESS_ACTIVE=0
 PGM_READ_TIMEOUT_CLI=0
@@ -5150,7 +5154,7 @@ size_split_group_output_file() {
 # Label for merged output metadata (title/description).
 group_merge_description_label() {
   local -a files=("$@")
-  local fb middle
+  local fb middle model
   fb="${files[0]##*/}"
   if (( ${#files[@]} >= 2 )) && { group_is_contour_size_split "${files[@]}" \
     || group_is_contour_suspect "${files[@]}"; }; then
@@ -5161,6 +5165,11 @@ group_merge_description_label() {
         printf '%s\n' "${label//_/ }"
         return 0
       fi
+    fi
+    if pgm_is_panasonic_hcx_clip "${files[0]}"; then
+      model=$(pgm_panasonic_hcx_model "${files[0]}" 2>/dev/null) || model=""
+      printf 'Panasonic %s\n' "${model:-HC-X}"
+      return 0
     fi
     printf 'Contour+2 Camera\n'
     return 0
@@ -6551,11 +6560,43 @@ pgm_is_panasonic_hcx_clip_basename() {
   [[ "$base" =~ ^[0-9]{8}_[0-9]{6}_.*panasonic_hc-x.*\.mp4$ ]]
 }
 
+# Panasonic HC-X handheld from exiftool metadata: Device Manufacturer Panasonic, Device Model Name HC-X….
+# The filename check above is only a fast path; renamed-by-hand or bare-named clips use the metadata.
+pgm_panasonic_hcx_model() {
+  local f="$1" exif out
+  exif="$(resolve_pgm_exiftool 2>/dev/null)" || return 1
+  out="$("$exif" -a -- "$f" 2>/dev/null)" || return 1
+  printf '%s\n' "$out" | awk -F' *: *' '/Device Model Name *:/ {print $2; exit}'
+}
+
+pgm_is_panasonic_hcx_clip() {
+  local f="$1" key manu model out exif
+  key="$(readlink -f -- "$f" 2>/dev/null || printf '%s' "$f")"
+  if [[ -n "${PGM_PANASONIC_HCX_CACHE[$key]+x}" ]]; then
+    [[ "${PGM_PANASONIC_HCX_CACHE[$key]}" == 1 ]]
+    return
+  fi
+  if pgm_is_panasonic_hcx_clip_basename "$f"; then
+    PGM_PANASONIC_HCX_CACHE[$key]=1
+    return 0
+  fi
+  PGM_PANASONIC_HCX_CACHE[$key]=0
+  exif="$(resolve_pgm_exiftool 2>/dev/null)" || return 1
+  out="$("$exif" -a -- "$f" 2>/dev/null)" || return 1
+  manu=$(printf '%s\n' "$out" | awk -F' *: *' '/Device Manufacturer *:/ {print $2; exit}')
+  model=$(printf '%s\n' "$out" | awk -F' *: *' '/Device Model Name *:/ {print $2; exit}')
+  if [[ "${manu,,}" == *panasonic* && "${model^^}" == HC-X* ]]; then
+    PGM_PANASONIC_HCX_CACHE[$key]=1
+    return 0
+  fi
+  return 1
+}
+
 # 0 when either clip is a Panasonic HC-X and the gap to the next clip is not +1 or -1 s
 # (or cannot be measured). Other cameras are never blocked here.
 pgm_panasonic_hcx_pair_blocked() {
   local prev_f="$1" next_f="$2" delta
-  pgm_is_panasonic_hcx_clip_basename "$prev_f" || pgm_is_panasonic_hcx_clip_basename "$next_f" || return 1
+  pgm_is_panasonic_hcx_clip "$prev_f" || pgm_is_panasonic_hcx_clip "$next_f" || return 1
   delta=$(pgm_clip_gap_to_next_sec "$prev_f" "$next_f" 2>/dev/null) || return 0
   (( delta == 1 || delta == -1 )) && return 1
   return 0
