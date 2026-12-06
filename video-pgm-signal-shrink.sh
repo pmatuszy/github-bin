@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261206.221013 - skip per-file encode confirm when settings apply to all
 # v. 20261206.204640 - pick table: Choice prompt only (no per-row toggle menu)
 # v. 20261206.204430 - picker table: name, size with aligned /, mtime, Has Signal?
 # v. 20261206.203405 - ask before retrying a failed GPU encode on the CPU
@@ -6,6 +7,9 @@
 # v. 20261206.164300 - probe width/height/fps via separate ffprobe calls (stable field order)
 # v. 20261206.164100 - initial: shrink videos to Signal attachment size (default 200 MiB)
 #
+# 2026.12.06 - v. 1.0.6 - with "Same answers for all files", do not ask again
+#   "Encode this file with the settings above?" — the pick list already chose
+#   the files; go straight into encoding (still ask when settings are per-file).
 # 2026.12.06 - v. 1.0.5 - after the pick table, only All / None / Done / Quit are
 #   listed; type a row number at Choice: to toggle (no #N — toggle menu).
 # 2026.12.06 - v. 1.0.4 - interactive multi-file pick prints a table (Name, Size
@@ -913,6 +917,10 @@ ss_encode_one() {
 ss_confirm_file() {
   local src="$1"
   if (( DO_YES )) || (( ! script_is_run_interactively )); then
+    return 0
+  fi
+  # Files were already chosen in the pick list; shared settings mean encode all.
+  if [[ "${APPLY_MODE:-all}" == all ]]; then
     return 0
   fi
   ss_question "Encode this file with the settings above?"
