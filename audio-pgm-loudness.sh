@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261206.173936 - early exit (ffmpeg missing) must not call cleanup helpers that are not defined yet
 # v. 20261120.090500 - curl/df via SCRIPT_CURL_BIN / SCRIPT_DF_BIN (known path, else type -P)
 # v. 20261116.224800 - no blank line between question/prompt and arrow menu
 # v. 20261116.154200 - fix progress ETA awk (missing printf arg broke left/at display)
@@ -46,6 +47,7 @@
 # v. 20260801.144550 - normalize: map streams individually; skip MP4-unmappable timecode (tmcd) only
 # v. 20260716.163224 - versioning format v. YYYYMMDD.HH24MISS
 
+# 2026.12.06 - v. 0.5.65 - leaving before the loudness helpers exist (for example ffmpeg was declined) no longer prints "command not found" from the exit trap
 # 2026.11.16 - v. 0.5.64 - Scan scope, normalize mode, colors, batch choices, and backup conflict menus use shared script_arrow_menu (Up/Down + Enter).
 # 2026.11.16 - v. 0.5.63 - On Y/n prompts, [1]=Yes and [2]=No (same as Y/N); colors menu shows both.
 # 2026.11.11 - v. 0.5.62 - While loudnorm runs, show a live progress bar on a TTY (percent, elapsed/total, speed, ETA) via ffmpeg -progress, same idea as video-pgm-timelapse; GoPro two-pass labels pass 1/2 and 2/2; non-TTY stays quiet
@@ -681,10 +683,18 @@ fi
 LOUDNESS_READ_TIMEOUT="${LOUDNESS_READ_TIMEOUT:-0}"
 
 audio_pgm_loudness_cleanup() {
-  loudness_interrupt_restore_in_progress_file
+  # The EXIT trap is installed before these helpers. An early exit (ffmpeg declined)
+  # must not report "command not found".
+  if declare -F loudness_interrupt_restore_in_progress_file >/dev/null 2>&1; then
+    loudness_interrupt_restore_in_progress_file
+  fi
   [[ -n "${LOUDNESS_TMP_FILE:-}" && -f "${LOUDNESS_TMP_FILE}" ]] && rm -f -- "${LOUDNESS_TMP_FILE}"
-  loudness_print_run_summary_once
-  loudness_window_title_restore
+  if declare -F loudness_print_run_summary_once >/dev/null 2>&1; then
+    loudness_print_run_summary_once
+  fi
+  if declare -F loudness_window_title_restore >/dev/null 2>&1; then
+    loudness_window_title_restore
+  fi
   . "${profile_location_dir:-$HOME}/bin/_script_footer.sh"
 }
 trap audio_pgm_loudness_cleanup EXIT

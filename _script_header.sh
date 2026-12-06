@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261206.173936 - optional boxes/figlet: detect a tty before the install prompt; no error box when skipped
 # v. 20261120.090500 - script_resolve_tool_bin; SCRIPT_CURL_BIN / SCRIPT_DF_BIN (known path, else type -P)
 # v. 20261120.084500 - SCRIPT_ENV_BIN: /bin/env, else /usr/bin/env, else type -P env (scripts must not hard-code /bin/env)
 # v. 20261120.080900 - script_scan_subdirs / script_ask_include_subdirs for subfolder questions at startup
@@ -22,6 +23,10 @@
 # v. 20260716.173600 - print_version_banner uses CALLER_SCRIPT version fields
 # v. 20260716.163300 - versioning v. YYYYMMDD.HH24MISS; parse first # v. YYYYMMDD.HHMMSS line
 
+# 2026.12.06 - v. 1.72.173936 - boxes and figlet are optional. A real terminal is detected before
+#                        that check, so an interactive root session is asked to install them.
+#                        A skipped or non-interactive run continues with plain text and does not
+#                        print the "not found" / "Non-interactive session" error box.
 # 2026.11.17 - v. 1.71.155100 - Startup spacing: version box content no longer ends with two
 #                        blank lines; after the banner leave one blank. script_ask_colors no longer
 #                        prints an extra leading blank (that made a double gap before Use colors?).
@@ -507,6 +512,17 @@ function check_if_installed() {
     pkg="${cmd}"
   fi
 
+  # Cosmetic helpers (boxes, figlet). Missing them is not a failure: plain text is used.
+  # Ask only on a real terminal. Do not print the required-tool error box.
+  if [[ "${requirement}" == "OPTIONAL" ]]; then
+    if (( ${script_is_run_interactively:-0} )) && pgm_prompt_before_apt_install "${pkg}"; then
+      echo "Proceeding with install..."
+      pgm_apt_install_packages "${pkg}"
+    fi
+    type -fP "${cmd}" &>/dev/null
+    return $?
+  fi
+
   echo
   echo "#######################################################"
   echo "(PGM) ${cmd} not found."
@@ -519,10 +535,6 @@ function check_if_installed() {
   echo
 
   if ! type -fP "${cmd}" &>/dev/null; then
-    if [[ "${requirement}" == "OPTIONAL" ]]; then
-      echo "(PGM) Optional utility ${cmd} is still unavailable; continuing with plain output." >&2
-      return 1
-    fi
     echo "(PGM) I can't find ${cmd} utility... exiting ..." >&2
     exit 1
   fi
@@ -539,6 +551,14 @@ _SCRIPT_HEADER_QUIET=0
 case "${SCRIPT_HEADER_QUIET:-}" in
   1|yes|YES|true|TRUE|on|ON) _SCRIPT_HEADER_QUIET=1 ;;
 esac
+
+# The install prompt below reads script_is_run_interactively. Set it before that prompt.
+# The tty block further down still prints the banner and applies RANDOM_DELAY.
+script_is_run_interactively=0
+if tty >/dev/null 2>&1; then
+  script_is_run_interactively=1
+fi
+export script_is_run_interactively
 
 check_if_installed boxes BRAK OPTIONAL || true
 check_if_installed figlet BRAK OPTIONAL || true
@@ -569,8 +589,6 @@ export HEALTHCHECKS_FILE=/root/bin/healthchecks-ids.txt
 export return_code=123      # default placeholder; scripts set real exit code
 export RANDOM_DELAY=0
 export MAX_RANDOM_DELAY_IN_SEC=${MAX_RANDOM_DELAY_IN_SEC:-50}
-
-export script_is_run_interactively=0
 
 export SCRIPT_VERSION_TMP=$(
   echo "script name: ${CALLER_SCRIPT}" ;
