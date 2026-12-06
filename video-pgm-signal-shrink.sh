@@ -1,7 +1,11 @@
 #!/bin/bash
+# v. 20261206.190353 - show file size as MiB/MB or GiB/GB; auto encoder falls back to libx264 when NVENC rejects the driver
 # v. 20261206.164300 - probe width/height/fps via separate ffprobe calls (stable field order)
 # v. 20261206.164100 - initial: shrink videos to Signal attachment size (default 200 MiB)
 #
+# 2026.12.06 - v. 1.0.2 - file list and per-file header show size as MiB and MB
+#   (GiB and GB at 1 GiB and up). auto uses libx264 when h264_nvenc rejects the
+#   installed NVIDIA driver (this ffmpeg wants NVENC API 13.1, driver 610.00+).
 # 2026.12.06 - v. 1.0.1 - probe width/height/fps with separate ffprobe calls (csv field
 #   order from a combined -show_entries was unstable across ffmpeg builds)
 # 2026.12.06 - v. 1.0 - initial release: encode videos to fit Signal's attachment
@@ -239,12 +243,17 @@ ss_bytes() {
 }
 
 ss_fmt_bytes() {
+  # Binary (MiB/GiB) and decimal (MB/GB) so a Signal "MB" limit can be compared.
   local b="$1"
   awk -v b="$b" 'BEGIN {
-    if (b >= 1073741824) printf "%.2f GiB", b/1073741824
-    else if (b >= 1048576) printf "%.2f MiB", b/1048576
-    else if (b >= 1024) printf "%.1f KiB", b/1024
-    else printf "%d B", b
+    if (b+0 >= 1073741824)
+      printf "%.2f GiB / %.2f GB", b/1073741824, b/1000000000
+    else if (b+0 >= 1048576)
+      printf "%.2f MiB / %.2f MB", b/1048576, b/1000000
+    else if (b+0 >= 1024)
+      printf "%.1f KiB / %.1f KB", b/1024, b/1000
+    else
+      printf "%d B", b+0
   }'
 }
 
@@ -372,7 +381,7 @@ ss_pick_files() {
     arrow_opts=()
     for (( i = 0; i < n; i++ )); do
       if (( marks[i] )); then mark='x'; else mark=' '; fi
-      arrow_opts+=("$((i + 1))|[${mark}] ${SS_INPUTS[i]##*/}")
+      arrow_opts+=("$((i + 1))|[${mark}] ${SS_INPUTS[i]##*/}  ($(ss_fmt_bytes "$(ss_bytes "${SS_INPUTS[i]}")"))")
     done
     arrow_opts+=("a|All" "n|None" "d|Done — encode marked" "q|Quit")
     ss_question "Pick videos (Enter toggles one; Done encodes the marked ones):"
@@ -655,9 +664,38 @@ ss_build_vf() {
   fi
 }
 
+ss_nvenc_driver_hint() {
+  echo "$(ss_ts) h264_nvenc refused the installed NVIDIA driver." >&2
+  echo "$(ss_ts) This ffmpeg wants a newer NVENC API than the driver provides (driver 610.00 or newer for API 13.1)." >&2
+  echo "$(ss_ts) Update the NVIDIA driver, or encode with --encoder x264." >&2
+}
+
+ss_ffmpeg_encode() {
+  local src="$1" out="$2" enc="$3" vf="$4" v_kbps="$5"
+  local -a ff=(ffmpeg -y -hide_banner -loglevel error -stats -i "$src")
+
+  if [[ -n "$vf" ]]; then
+    ff+=(-vf "$vf")
+  fi
+  case "$enc" in
+    h264_nvenc)
+      ff+=(-c:v h264_nvenc -preset p4 -rc vbr -b:v "${v_kbps}k" -maxrate "${v_kbps}k" -bufsize "$((v_kbps * 2))k" -pix_fmt yuv420p)
+      ;;
+    *)
+      ff+=(-c:v libx264 -preset medium -b:v "${v_kbps}k" -maxrate "${v_kbps}k" -bufsize "$((v_kbps * 2))k" -pix_fmt yuv420p)
+      ;;
+  esac
+  case "$AUDIO_MODE" in
+    remove) ff+=(-an) ;;
+    down) ff+=(-c:a aac -b:a 64k -ac 2) ;;
+    keep|*) ff+=(-c:a aac -b:a 128k -ac 2) ;;
+  esac
+  ff+=(-movflags +faststart -- "$out")
+  "${ff[@]}"
+}
+
 ss_encode_one() {
   local src="$1" out enc vf audio_kbps=0 v_kbps
-  local -a ff=(ffmpeg -y -hide_banner -loglevel error -stats -i "$src")
 
   out="$(ss_output_path "$src")"
   enc="$(ss_pick_encoder "$ENCODER")"
@@ -680,38 +718,25 @@ ss_encode_one() {
   echo "$(ss_ts) Output: ${out##*/}"
   echo "$(ss_ts)   target ≤ ${MAX_MB} MiB  video ~${v_kbps} kb/s  audio=${AUDIO_MODE}  encoder=${enc}  res=${RES_MODE}  fps=${FPS_MODE}"
 
-  if [[ -n "$vf" ]]; then
-    ff+=(-vf "$vf")
-  fi
-
-  case "$enc" in
-    h264_nvenc)
-      ff+=(-c:v h264_nvenc -preset p4 -rc vbr -b:v "${v_kbps}k" -maxrate "${v_kbps}k" -bufsize "$((v_kbps * 2))k" -pix_fmt yuv420p)
-      ;;
-    *)
-      ff+=(-c:v libx264 -preset medium -b:v "${v_kbps}k" -maxrate "${v_kbps}k" -bufsize "$((v_kbps * 2))k" -pix_fmt yuv420p)
-      ;;
-  esac
-
-  case "$AUDIO_MODE" in
-    remove)
-      ff+=(-an)
-      ;;
-    down)
-      ff+=(-c:a aac -b:a 64k -ac 2)
-      ;;
-    keep|*)
-      ff+=(-c:a aac -b:a 128k -ac 2)
-      ;;
-  esac
-
-  ff+=(-movflags +faststart -- "$out")
-
   echo "$(ss_ts) Encoding..."
-  if ! "${ff[@]}"; then
-    echo "$(ss_ts) ERROR: encode failed for ${src##*/}" >&2
+  if ! ss_ffmpeg_encode "$src" "$out" "$enc" "$vf" "$v_kbps"; then
     rm -f -- "$out" 2>/dev/null || true
-    return 1
+    if [[ "$enc" == h264_nvenc && "$ENCODER" == auto ]]; then
+      ss_nvenc_driver_hint
+      echo "$(ss_ts) Retrying with libx264." >&2
+      enc=libx264
+      if ! ss_ffmpeg_encode "$src" "$out" "$enc" "$vf" "$v_kbps"; then
+        echo "$(ss_ts) ERROR: encode failed for ${src##*/}" >&2
+        rm -f -- "$out" 2>/dev/null || true
+        return 1
+      fi
+    else
+      if [[ "$enc" == h264_nvenc ]]; then
+        ss_nvenc_driver_hint
+      fi
+      echo "$(ss_ts) ERROR: encode failed for ${src##*/}" >&2
+      return 1
+    fi
   fi
 
   local out_b
@@ -768,8 +793,8 @@ fi
 
 for src in "${SS_INPUTS[@]}"; do
   echo
-  echo "$(ss_ts) === ${src##*/} ==="
   ss_probe_file "$src"
+  echo "$(ss_ts) === ${src##*/} ===  $(ss_fmt_bytes "$P_BYTES")"
   limit_b=$(( MAX_MB * 1024 * 1024 ))
 
   if [[ "$APPLY_MODE" == all ]]; then
