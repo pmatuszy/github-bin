@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261206.222252 - GPU→CPU prompt defaults to this file and the rest
 # v. 20261206.221013 - skip per-file encode confirm when settings apply to all
 # v. 20261206.204640 - pick table: Choice prompt only (no per-row toggle menu)
 # v. 20261206.204430 - picker table: name, size with aligned /, mtime, Has Signal?
@@ -7,6 +8,8 @@
 # v. 20261206.164300 - probe width/height/fps via separate ffprobe calls (stable field order)
 # v. 20261206.164100 - initial: shrink videos to Signal attachment size (default 200 MiB)
 #
+# 2026.12.06 - v. 1.0.7 - after h264_nvenc fails, default answer is Yes — this
+#   file and the rest (libx264 for the batch), not only the current file.
 # 2026.12.06 - v. 1.0.6 - with "Same answers for all files", do not ask again
 #   "Encode this file with the settings above?" — the pick list already chose
 #   the files; go straight into encoding (still ask when settings are per-file).
@@ -817,20 +820,20 @@ ss_offer_cpu_after_gpu() {
     return 0
   fi
   ss_question "GPU encode failed. Switch to CPU encoding (libx264)?"
-  ss_arrow_menu y \
-    "y|Yes — this file (default)" \
-    "a|Yes — this file and the rest" \
+  ss_arrow_menu a \
+    "a|Yes — this file and the rest (default)" \
+    "y|Yes — this file only" \
     "n|No — leave this file failed" \
     "q|Quit"
   answer="$(ss_choice "$REPLY")"
   case "$answer" in
-    a)
+    a|'')
       SS_CPU_AFTER_GPU=1
       ENCODER=x264
       echo "$(ss_ts) Later files will use libx264." >&2
       return 0
       ;;
-    y|'')
+    y)
       return 0
       ;;
     q) ss_quit ;;
