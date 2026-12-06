@@ -1,8 +1,12 @@
 #!/bin/bash
+# v. 20261206.203405 - ask before retrying a failed GPU encode on the CPU
 # v. 20261206.190353 - show file size as MiB/MB or GiB/GB; auto encoder falls back to libx264 when NVENC rejects the driver
 # v. 20261206.164300 - probe width/height/fps via separate ffprobe calls (stable field order)
 # v. 20261206.164100 - initial: shrink videos to Signal attachment size (default 200 MiB)
 #
+# 2026.12.06 - v. 1.0.3 - a failed h264_nvenc encode asks whether to retry that
+#   file on the CPU (libx264). "Yes for the rest" keeps later files on the CPU.
+#   -y and non-interactive runs switch to libx264 without asking.
 # 2026.12.06 - v. 1.0.2 - file list and per-file header show size as MiB and MB
 #   (GiB and GB at 1 GiB and up). auto uses libx264 when h264_nvenc rejects the
 #   installed NVIDIA driver (this ffmpeg wants NVENC API 13.1, driver 610.00+).
@@ -50,7 +54,9 @@ Options:
   --audio MODE         keep (default), down (48k AAC mono-ish stereo 96k→64k),
                        or remove.
   --encoder KIND       auto (default: h264_nvenc if present else libx264),
-                       nvenc, or x264.
+                       nvenc, or x264. If the GPU encode fails, an interactive
+                       run asks before retrying on the CPU. -y retries on the
+                       CPU without asking.
 
 Environment:
   SIGNAL_SHRINK_MAX_MB     Same as --max-mb.
@@ -665,9 +671,47 @@ ss_build_vf() {
 }
 
 ss_nvenc_driver_hint() {
-  echo "$(ss_ts) h264_nvenc refused the installed NVIDIA driver." >&2
+  echo "$(ss_ts) GPU encode (h264_nvenc) failed." >&2
   echo "$(ss_ts) This ffmpeg wants a newer NVENC API than the driver provides (driver 610.00 or newer for API 13.1)." >&2
-  echo "$(ss_ts) Update the NVIDIA driver, or encode with --encoder x264." >&2
+}
+
+# 0 = ask on the next GPU failure. 1 = later files stay on libx264.
+SS_CPU_AFTER_GPU=0
+
+ss_offer_cpu_after_gpu() {
+  local answer
+  if (( SS_CPU_AFTER_GPU )); then
+    return 0
+  fi
+  ss_nvenc_driver_hint
+  if (( DO_YES )) || (( ! script_is_run_interactively )); then
+    echo "$(ss_ts) Switching to CPU encoding (libx264)." >&2
+    SS_CPU_AFTER_GPU=1
+    ENCODER=x264
+    return 0
+  fi
+  ss_question "GPU encode failed. Switch to CPU encoding (libx264)?"
+  ss_arrow_menu y \
+    "y|Yes — this file (default)" \
+    "a|Yes — this file and the rest" \
+    "n|No — leave this file failed" \
+    "q|Quit"
+  answer="$(ss_choice "$REPLY")"
+  case "$answer" in
+    a)
+      SS_CPU_AFTER_GPU=1
+      ENCODER=x264
+      echo "$(ss_ts) Later files will use libx264." >&2
+      return 0
+      ;;
+    y|'')
+      return 0
+      ;;
+    q) ss_quit ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 ss_ffmpeg_encode() {
@@ -721,19 +765,15 @@ ss_encode_one() {
   echo "$(ss_ts) Encoding..."
   if ! ss_ffmpeg_encode "$src" "$out" "$enc" "$vf" "$v_kbps"; then
     rm -f -- "$out" 2>/dev/null || true
-    if [[ "$enc" == h264_nvenc && "$ENCODER" == auto ]]; then
-      ss_nvenc_driver_hint
-      echo "$(ss_ts) Retrying with libx264." >&2
+    if [[ "$enc" == h264_nvenc ]] && ss_offer_cpu_after_gpu; then
       enc=libx264
+      echo "$(ss_ts) Encoding with libx264..." >&2
       if ! ss_ffmpeg_encode "$src" "$out" "$enc" "$vf" "$v_kbps"; then
         echo "$(ss_ts) ERROR: encode failed for ${src##*/}" >&2
         rm -f -- "$out" 2>/dev/null || true
         return 1
       fi
     else
-      if [[ "$enc" == h264_nvenc ]]; then
-        ss_nvenc_driver_hint
-      fi
       echo "$(ss_ts) ERROR: encode failed for ${src##*/}" >&2
       return 1
     fi
