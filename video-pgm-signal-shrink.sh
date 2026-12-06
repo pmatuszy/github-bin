@@ -1,10 +1,13 @@
 #!/bin/bash
+# v. 20261206.204640 - pick table: Choice prompt only (no per-row toggle menu)
 # v. 20261206.204430 - picker table: name, size with aligned /, mtime, Has Signal?
 # v. 20261206.203405 - ask before retrying a failed GPU encode on the CPU
 # v. 20261206.190353 - show file size as MiB/MB or GiB/GB; auto encoder falls back to libx264 when NVENC rejects the driver
 # v. 20261206.164300 - probe width/height/fps via separate ffprobe calls (stable field order)
 # v. 20261206.164100 - initial: shrink videos to Signal attachment size (default 200 MiB)
 #
+# 2026.12.06 - v. 1.0.5 - after the pick table, only All / None / Done / Quit are
+#   listed; type a row number at Choice: to toggle (no #N — toggle menu).
 # 2026.12.06 - v. 1.0.4 - interactive multi-file pick prints a table (Name, Size
 #   with / aligned, Modified, Has Signal?). Rows that already have a matching
 #   *_signal*.mp4 start deselected; All selects only files without one.
@@ -468,9 +471,17 @@ if (( ${#SS_INPUTS[@]} == 0 )); then
   exit 0
 fi
 
+ss_pick_option_line() {
+  if declare -F script_echo_option >/dev/null 2>&1; then
+    script_echo_option "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 ss_pick_files() {
-  local i n answer def=d sig
-  local -a marks=() arrow_opts=() keep=()
+  local i n answer sig
+  local -a marks=() keep=()
   n=${#SS_INPUTS[@]}
   (( n <= 1 )) && return 0
   if (( DO_YES )) || (( ! script_is_run_interactively )); then
@@ -487,19 +498,19 @@ ss_pick_files() {
   done
   while true; do
     ss_print_pick_table marks
-    arrow_opts=()
-    for (( i = 0; i < n; i++ )); do
-      arrow_opts+=("$((i + 1))|#$((i + 1)) — toggle")
-    done
-    arrow_opts+=(
-      "a|All (only files without a Signal output)"
-      "n|None"
-      "d|Done — encode marked"
-      "q|Quit"
-    )
-    ss_question "Pick videos (number toggles a row; Done encodes the marked ones):"
-    ss_arrow_menu "$def" "${arrow_opts[@]}"
-    answer="$(ss_choice "$REPLY")"
+    ss_question "Pick videos (type a row number to toggle; Done encodes the marked ones):"
+    ss_pick_option_line "  [a] All (only files without a Signal output)"
+    ss_pick_option_line "  [n] None"
+    ss_pick_option_line "  [D] Done — encode marked (default)"
+    ss_pick_option_line "  [q] Quit"
+    echo
+    if declare -F script_printf_prompt >/dev/null 2>&1; then
+      script_printf_prompt "Choice: "
+    else
+      printf 'Choice: '
+    fi
+    read -r answer || answer=""
+    answer="$(ss_choice "$answer")"
     case "$answer" in
       q) ss_quit ;;
       a)
@@ -511,11 +522,9 @@ ss_pick_files() {
             marks[i]=1
           fi
         done
-        def=d
         ;;
       n)
         for (( i = 0; i < n; i++ )); do marks[i]=0; done
-        def=d
         ;;
       d|'')
         break
@@ -524,9 +533,8 @@ ss_pick_files() {
         if [[ "$answer" =~ ^[0-9]+$ ]] && (( answer >= 1 && answer <= n )); then
           i=$((answer - 1))
           if (( marks[i] )); then marks[i]=0; else marks[i]=1; fi
-          def="$answer"
         else
-          echo "$(ss_ts) Unknown choice: ${REPLY}."
+          echo "$(ss_ts) Unknown choice: ${answer:-<enter>}."
         fi
         ;;
     esac
