@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# v. 20261206.165421 - ffmpeg.org version is the first releases/*.tar.xz link, not the gpg example
 # v. 20261120.084500 - run_env via "$SCRIPT_ENV_BIN" (/bin/env, else /usr/bin/env, else type -P env)
 # v. 20261024.165427 - SVT-AV1: use installable libsvtav1enc-dev or libsvtav1-dev; retry the other on apt failure
 # v. 20261024.165046 - install libsvtav1enc-dev when libsvtav1-dev has no candidate
@@ -16,6 +17,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260716.231000 - equivalent CLI echo; --dry-run for interactive plan without build
 
+# 2026.12.06 - v. 2.1.36 - official tarball URL uses the first releases/ffmpeg-*.tar.xz link (9.1); the gpg example listed ffmpeg-4.3.2 twice and curl rejected the broken URL
 # 2026.10.24 - v. 2.1.35 - SVT-AV1: install whichever of libsvtav1enc-dev / libsvtav1-dev apt can install (newer Ubuntu renamed the package); if one apt install fails, try the other
 # 2026.10.10 - v. 2.1.34 - --install-build-deps (or [d] on the source prompt): install gcc, make, and the development packages, then stop
 # 2026.10.06 - v. 2.1.33 - listings use /bin/ls so a shell ls function cannot add --full-time or colour
@@ -561,12 +563,19 @@ ffmpeg_tarball_url() {
 
 ffmpeg_org_release_tarball_name() {
     local version="${1:-${FFMPEG_ORG_VERSION}}"
-    echo "ffmpeg-${version}.tar.xz"
+    # One release number. A newline or a second copy here makes curl reject the URL.
+    if [[ ! "${version}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+        echo "ERROR: ffmpeg.org version is not a single release number: ${version@Q}" >&2
+        return 1
+    fi
+    printf '%s\n' "ffmpeg-${version}.tar.xz"
 }
 
 ffmpeg_org_release_tarball_url() {
     local version="${1:-${FFMPEG_ORG_VERSION}}"
-    echo "https://ffmpeg.org/releases/$(ffmpeg_org_release_tarball_name "${version}")"
+    local name=""
+    name="$(ffmpeg_org_release_tarball_name "${version}")" || return 1
+    printf '%s\n' "https://ffmpeg.org/releases/${name}"
 }
 
 official_source_build_is_available() {
@@ -582,7 +591,7 @@ ensure_ffmpeg_org_release_version() {
 }
 
 fetch_ffmpeg_org_latest_release() {
-    local html heading ver date_line
+    local html releases_html ver date_line
 
     FFMPEG_ORG_VERSION=""
     FFMPEG_ORG_RELEASE_DATE=""
@@ -593,24 +602,29 @@ fetch_ffmpeg_org_latest_release() {
         return 1
     fi
 
-    heading="$(printf '%s\n' "${html}" | grep -m1 '^### FFmpeg [0-9]' || true)"
-    if [[ "${heading}" =~ ^###[[:space:]]FFmpeg[[:space:]]+([0-9]+(\.[0-9]+)+) ]]; then
-        FFMPEG_ORG_VERSION="${BASH_REMATCH[1]}"
+    # The verification example is one line with ffmpeg-4.3.2.tar.xz twice.
+    # grep -o prints both matches, and the old parser joined them with a newline.
+    # Real tarballs are linked under releases/ after id="releases". 9.1 is two components.
+    # [[ =~ ]] takes the first match. grep | head would trip set -o pipefail (SIGPIPE).
+    releases_html="${html#*id=\"releases\"}"
+    if [[ "${releases_html}" == "${html}" ]]; then
+        releases_html="${html}"
     fi
-    if [[ -z "${FFMPEG_ORG_VERSION}" ]]; then
-        FFMPEG_ORG_VERSION="$(printf '%s\n' "${html}" | grep -m1 -oiE 'ffmpeg-[0-9]+\.[0-9]+\.[0-9]+\.tar' \
-            | sed -E 's/.*ffmpeg-([0-9]+\.[0-9]+\.[0-9]+)\.tar.*/\1/I')"
+    ver=""
+    if [[ "${releases_html}" =~ releases/ffmpeg-([0-9]+(\.[0-9]+)+)\.tar\.xz ]]; then
+        ver="${BASH_REMATCH[1]}"
+    elif [[ "${releases_html}" =~ FFmpeg[[:space:]]+([0-9]+(\.[0-9]+)+) ]]; then
+        ver="${BASH_REMATCH[1]}"
     fi
-    if [[ -z "${FFMPEG_ORG_VERSION}" ]]; then
-        FFMPEG_ORG_VERSION="$(printf '%s\n' "${html}" | grep -m1 -oE 'FFmpeg [0-9]+\.[0-9]+\.[0-9]+' | awk '{print $2}')"
-    fi
-
-    date_line="$(printf '%s\n' "${html}" | grep -m1 "${FFMPEG_ORG_VERSION} was released on" || true)"
-    if [[ "${date_line}" =~ was[[:space:]]+released[[:space:]]+on[[:space:]]+([0-9]{4}-[0-9]{2}-[0-9]{2}) ]]; then
-        FFMPEG_ORG_RELEASE_DATE="${BASH_REMATCH[1]//-/.}"
+    if [[ "${ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+        FFMPEG_ORG_VERSION="${ver}"
     fi
 
     if [[ -n "${FFMPEG_ORG_VERSION}" ]]; then
+        date_line="$(printf '%s\n' "${releases_html}" | grep -m1 -F "${FFMPEG_ORG_VERSION} was released on" || true)"
+        if [[ "${date_line}" =~ was[[:space:]]+released[[:space:]]+on[[:space:]]+([0-9]{4}-[0-9]{2}-[0-9]{2}) ]]; then
+            FFMPEG_ORG_RELEASE_DATE="${BASH_REMATCH[1]//-/.}"
+        fi
         log_note "ffmpeg.org latest stable release: ${FFMPEG_ORG_VERSION} (${FFMPEG_ORG_RELEASE_DATE:-date unknown})"
         return 0
     fi

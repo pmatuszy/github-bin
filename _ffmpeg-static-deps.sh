@@ -1,5 +1,10 @@
+# v. 20261206.165421 - x265 4.1: CMake 4 rejects CMP0025/CMP0054 OLD and cmake_minimum_required < 3.5
+#
 # _ffmpeg-static-deps.sh — build static codec libraries when apt ships shared-only.
 # Sourced from ffmpeg-install.sh.
+# CMake 4 dropped projects that require a version below 3.5. Configure passes
+# CMAKE_POLICY_VERSION_MINIMUM=3.5. x265 4.1 also sets two policies to OLD; those
+# lines are rewritten to NEW before cmake runs. Tag clones stay quiet about detached HEAD.
 
 ffmpeg_source_static_deps_prefix() {
     printf '%s\n' "${FFMPEG_STATIC_DEPS_PREFIX:-/usr/local/ffmpeg-static-deps}"
@@ -72,10 +77,32 @@ ffmpeg_source_git_clone_to() {
 
     need_cmd git
     mkdir -p "$(dirname "${dest}")"
+    # A tag checkout is detached. That is expected; do not print the advice.
     if [[ -n "${ref}" ]]; then
-        git clone --depth 1 --branch "${ref}" "${url}" "${dest}"
+        git -c advice.detachedHead=false clone --depth 1 --branch "${ref}" "${url}" "${dest}"
     else
-        git clone --depth 1 "${url}" "${dest}"
+        git -c advice.detachedHead=false clone --depth 1 "${url}" "${dest}"
+    fi
+}
+
+# CMake 4 removed compatibility with cmake_minimum_required() below 3.5.
+# Older CMake ignores this variable.
+ffmpeg_source_cmake_configure() {
+    cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"
+}
+
+# x265 4.1 sets CMP0025 and CMP0054 to OLD and requires CMake 2.8.8.
+# CMake 4 errors on both. NEW matches what Linux builds already do.
+ffmpeg_source_patch_x265_cmake4() {
+    local cmake_lists="$1"
+    [[ -f "${cmake_lists}" ]] || return 1
+    sed -i -E \
+        -e 's/cmake_policy\(SET (CMP0025|CMP0054) OLD\)/cmake_policy(SET \1 NEW)/' \
+        -e 's/cmake_minimum_required \(VERSION 2\.8\.8\)/cmake_minimum_required (VERSION 3.5)/' \
+        "${cmake_lists}"
+    if grep -qE 'cmake_policy\(SET CMP(0025|0054) OLD\)' "${cmake_lists}"; then
+        echo "ERROR: x265 CMakeLists still sets CMP0025 or CMP0054 to OLD." >&2
+        return 1
     fi
 }
 
@@ -91,10 +118,11 @@ ffmpeg_source_build_static_x265() {
 
     log_step "Building static x265 into ${prefix}..."
     ffmpeg_source_git_clone_to "${src}" "https://bitbucket.org/multicoreware/x265_git.git" "4.1"
+    ffmpeg_source_patch_x265_cmake4 "${src}/source/CMakeLists.txt"
     mkdir -p "${cmake_dir}"
     (
         cd "${cmake_dir}"
-        cmake -G "Unix Makefiles" "${src}/source" \
+        ffmpeg_source_cmake_configure -G "Unix Makefiles" "${src}/source" \
             -DCMAKE_INSTALL_PREFIX="${prefix}" \
             -DENABLE_SHARED=OFF \
             -DENABLE_CLI=OFF \
@@ -190,7 +218,7 @@ ffmpeg_source_build_static_aom() {
     log_step "Building static libaom into ${prefix} (this can take a while)..."
     ffmpeg_source_git_clone_to "${src}" "https://aomedia.googlesource.com/aom" "v3.12.0"
     (
-        cmake -G "Unix Makefiles" -S "${src}" -B "${build}" \
+        ffmpeg_source_cmake_configure -G "Unix Makefiles" -S "${src}" -B "${build}" \
             -DCMAKE_INSTALL_PREFIX="${prefix}" \
             -DENABLE_SHARED=OFF \
             -DENABLE_STATIC=ON \
@@ -253,7 +281,7 @@ ffmpeg_source_build_static_svtav1() {
     (
         cd "${src}"
         mkdir -p build && cd build
-        cmake .. \
+        ffmpeg_source_cmake_configure .. \
             -DCMAKE_INSTALL_PREFIX="${prefix}" \
             -DBUILD_SHARED_LIBS=OFF \
             -DCOMPILE_C_ONLY=ON
@@ -342,7 +370,7 @@ ffmpeg_source_build_static_chromaprint() {
     log_step "Building static chromaprint into ${prefix}..."
     ffmpeg_source_git_clone_to "${src}" "https://github.com/acoustid/chromaprint.git" "v1.5.1"
     (
-        cmake -G "Unix Makefiles" -S "${src}" -B "${build}" \
+        ffmpeg_source_cmake_configure -G "Unix Makefiles" -S "${src}" -B "${build}" \
             -DCMAKE_INSTALL_PREFIX="${prefix}" \
             -DBUILD_SHARED_LIBS=OFF \
             -DCMAKE_BUILD_TYPE=Release
@@ -400,7 +428,7 @@ ffmpeg_source_build_static_openmpt() {
     log_step "Building static libopenmpt into ${prefix}..."
     ffmpeg_source_git_clone_to "${src}" "https://github.com/OpenMPT/openmpt.git" "libopenmpt-0.7.11"
     (
-        cmake -G "Unix Makefiles" -S "${src}" -B "${build}" \
+        ffmpeg_source_cmake_configure -G "Unix Makefiles" -S "${src}" -B "${build}" \
             -DCMAKE_INSTALL_PREFIX="${prefix}" \
             -DBUILD_SHARED_LIBS=OFF \
             -DCMAKE_BUILD_TYPE=Release
@@ -430,7 +458,7 @@ ffmpeg_source_build_static_vidstab() {
     log_step "Building static vidstab into ${prefix}..."
     ffmpeg_source_git_clone_to "${src}" "https://github.com/georgmartius/vid.stab.git" "v1.1.1"
     (
-        cmake -G "Unix Makefiles" -S "${src}" -B "${build}" \
+        ffmpeg_source_cmake_configure -G "Unix Makefiles" -S "${src}" -B "${build}" \
             -DCMAKE_INSTALL_PREFIX="${prefix}" \
             -DBUILD_SHARED_LIBS=OFF \
             -DCMAKE_BUILD_TYPE=Release
@@ -488,7 +516,7 @@ ffmpeg_source_build_static_sdl2() {
     log_step "Building static SDL2 into ${prefix} (needed for ffplay)..."
     ffmpeg_source_git_clone_to "${src}" "https://github.com/libsdl-org/SDL.git" "release-2.30.9"
     (
-        cmake -G "Unix Makefiles" -S "${src}" -B "${build}" \
+        ffmpeg_source_cmake_configure -G "Unix Makefiles" -S "${src}" -B "${build}" \
             -DCMAKE_INSTALL_PREFIX="${prefix}" \
             -DSDL_SHARED=OFF \
             -DSDL_STATIC=ON \
@@ -520,7 +548,7 @@ ffmpeg_source_build_static_openjpeg() {
     log_step "Building static openjpeg into ${prefix}..."
     ffmpeg_source_git_clone_to "${src}" "https://github.com/uclouvain/openjpeg.git" "v2.5.2"
     (
-        cmake -G "Unix Makefiles" -S "${src}" -B "${build}" \
+        ffmpeg_source_cmake_configure -G "Unix Makefiles" -S "${src}" -B "${build}" \
             -DCMAKE_INSTALL_PREFIX="${prefix}" \
             -DBUILD_SHARED_LIBS=OFF \
             -DCMAKE_BUILD_TYPE=Release
