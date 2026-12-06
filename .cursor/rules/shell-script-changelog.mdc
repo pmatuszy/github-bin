@@ -42,4 +42,8 @@ After the full changelog (oldest entry last), add or update a short description 
 ## Also update when touched
 
 - `_script_header.sh` / `_script_footer.sh` — own changelog if modified.
-- Commit and push to `master` unless the user says otherwise.
+
+## Git
+
+- Always commit on `master` and push to `origin/master`.
+- Do not create a feature branch or a pull request unless the user asks for one.
