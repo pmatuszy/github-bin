@@ -1,9 +1,13 @@
 #!/bin/bash
+# v. 20261206.204430 - picker table: name, size with aligned /, mtime, Has Signal?
 # v. 20261206.203405 - ask before retrying a failed GPU encode on the CPU
 # v. 20261206.190353 - show file size as MiB/MB or GiB/GB; auto encoder falls back to libx264 when NVENC rejects the driver
 # v. 20261206.164300 - probe width/height/fps via separate ffprobe calls (stable field order)
 # v. 20261206.164100 - initial: shrink videos to Signal attachment size (default 200 MiB)
 #
+# 2026.12.06 - v. 1.0.4 - interactive multi-file pick prints a table (Name, Size
+#   with / aligned, Modified, Has Signal?). Rows that already have a matching
+#   *_signal*.mp4 start deselected; All selects only files without one.
 # 2026.12.06 - v. 1.0.3 - a failed h264_nvenc encode asks whether to retry that
 #   file on the CPU (libx264). "Yes for the rest" keeps later files on the CPU.
 #   -y and non-interactive runs switch to libx264 without asking.
@@ -36,7 +40,9 @@ as files. Signal raised the limit from 100 MB to 200 MB (200 MiB). This script
 defaults to 200 MiB and leaves a small safety margin.
 
 With FILE/DIR arguments, those inputs are used. With none, videos in the
-current directory are listed and you pick which to encode.
+current directory are listed in a table (name, size, mtime, Has Signal?) and
+you pick which to encode. Files that already have a *_signal*.mp4 start
+deselected.
 
 Interactive runs ask about colors, max size, whether settings apply to all
 files or one-by-one, then (when useful) resolution, fps, and audio.
@@ -263,6 +269,94 @@ ss_fmt_bytes() {
   }'
 }
 
+# Same units as ss_fmt_bytes, with / fixed in one column for table rows.
+ss_fmt_bytes_col() {
+  local b="$1"
+  awk -v b="$b" 'BEGIN {
+    if (b+0 >= 1073741824)
+      printf "%7.2f %-3s / %7.2f %-2s", b/1073741824, "GiB", b/1000000000, "GB"
+    else if (b+0 >= 1048576)
+      printf "%7.2f %-3s / %7.2f %-2s", b/1048576, "MiB", b/1000000, "MB"
+    else if (b+0 >= 1024)
+      printf "%7.2f %-3s / %7.2f %-2s", b/1024, "KiB", b/1000, "KB"
+    else
+      printf "%7d %-3s / %7d %-2s", b+0, "B", b+0, "B"
+  }'
+}
+
+ss_mtime_fmt() {
+  local f="$1" epoch
+  epoch="$(stat -c '%Y' -- "$f" 2>/dev/null || true)"
+  if [[ ! "$epoch" =~ ^[0-9]+$ ]]; then
+    printf '—\n'
+    return 0
+  fi
+  date -d "@${epoch}" '+%Y.%m.%d %H:%M:%S' 2>/dev/null || printf '—\n'
+}
+
+# Label like signal200 when dirname/stem_signal*.mp4 exists; empty otherwise.
+ss_signal_label() {
+  local src="$1" dir base stem preferred name rest
+  local -a matches=()
+  dir="$(dirname -- "$src")"
+  base="${src##*/}"
+  stem="${base%.*}"
+  stem="${stem%_signal*}"
+  preferred="${dir}/${stem}_signal${MAX_MB}.mp4"
+  if [[ -f "$preferred" ]]; then
+    printf 'signal%s\n' "$MAX_MB"
+    return 0
+  fi
+  shopt -s nullglob
+  matches=("${dir}/${stem}_signal"*.mp4)
+  shopt -u nullglob
+  if (( ${#matches[@]} == 0 )); then
+    printf '\n'
+    return 1
+  fi
+  name="${matches[0]##*/}"
+  rest="${name#${stem}_}"
+  printf '%s\n' "${rest%.mp4}"
+  return 0
+}
+
+ss_print_pick_table() {
+  # args: marks_name — nameref to marks[] parallel to SS_INPUTS
+  local -n _marks="$1"
+  local i n name name_w=4 sig_w=11 sig size_s mtime_s mark
+  local -a names=() sigs=()
+  n=${#SS_INPUTS[@]}
+  for (( i = 0; i < n; i++ )); do
+    name="${SS_INPUTS[i]##*/}"
+    names+=("$name")
+    (( ${#name} > name_w )) && name_w=${#name}
+    sig="$(ss_signal_label "${SS_INPUTS[i]}")"
+    [[ -n "$sig" ]] || sig='—'
+    sigs+=("$sig")
+    (( ${#sig} > sig_w )) && sig_w=${#sig}
+  done
+  (( name_w > 56 )) && name_w=56
+  printf '\n'
+  printf '%-3s %-3s  %-*s  %-23s  %-19s  %-*s\n' \
+    '#' 'Sel' "$name_w" 'Name' 'Size' 'Modified' "$sig_w" 'Has Signal?'
+  printf '%-3s %-3s  %-*s  %-23s  %-19s  %-*s\n' \
+    '--' '---' "$name_w" "$(printf '%*s' "$name_w" '' | tr ' ' '-')" \
+    '-----------------------' '-------------------' \
+    "$sig_w" "$(printf '%*s' "$sig_w" '' | tr ' ' '-')"
+  for (( i = 0; i < n; i++ )); do
+    if (( _marks[i] )); then mark='[x]'; else mark='[ ]'; fi
+    name="${names[i]}"
+    if (( ${#name} > name_w )); then
+      name="${name:0:$((name_w - 1))}…"
+    fi
+    size_s="$(ss_fmt_bytes_col "$(ss_bytes "${SS_INPUTS[i]}")")"
+    mtime_s="$(ss_mtime_fmt "${SS_INPUTS[i]}")"
+    printf '%-3s %-3s  %-*s  %-23s  %-19s  %-*s\n' \
+      "$((i + 1))" "$mark" "$name_w" "$name" "$size_s" "$mtime_s" "$sig_w" "${sigs[i]}"
+  done
+  printf '\n'
+}
+
 ss_fmt_seconds() {
   local s="$1" h m sec
   s="${s%.*}"
@@ -375,28 +469,48 @@ if (( ${#SS_INPUTS[@]} == 0 )); then
 fi
 
 ss_pick_files() {
-  local i n mark answer def=d
+  local i n answer def=d sig
   local -a marks=() arrow_opts=() keep=()
   n=${#SS_INPUTS[@]}
   (( n <= 1 )) && return 0
   if (( DO_YES )) || (( ! script_is_run_interactively )); then
     return 0
   fi
-  for (( i = 0; i < n; i++ )); do marks[i]=1; done
+  # Start selected unless a Signal output already exists beside the source.
+  for (( i = 0; i < n; i++ )); do
+    sig="$(ss_signal_label "${SS_INPUTS[i]}")"
+    if [[ -n "$sig" ]]; then
+      marks[i]=0
+    else
+      marks[i]=1
+    fi
+  done
   while true; do
+    ss_print_pick_table marks
     arrow_opts=()
     for (( i = 0; i < n; i++ )); do
-      if (( marks[i] )); then mark='x'; else mark=' '; fi
-      arrow_opts+=("$((i + 1))|[${mark}] ${SS_INPUTS[i]##*/}  ($(ss_fmt_bytes "$(ss_bytes "${SS_INPUTS[i]}")"))")
+      arrow_opts+=("$((i + 1))|#$((i + 1)) — toggle")
     done
-    arrow_opts+=("a|All" "n|None" "d|Done — encode marked" "q|Quit")
-    ss_question "Pick videos (Enter toggles one; Done encodes the marked ones):"
+    arrow_opts+=(
+      "a|All (only files without a Signal output)"
+      "n|None"
+      "d|Done — encode marked"
+      "q|Quit"
+    )
+    ss_question "Pick videos (number toggles a row; Done encodes the marked ones):"
     ss_arrow_menu "$def" "${arrow_opts[@]}"
     answer="$(ss_choice "$REPLY")"
     case "$answer" in
       q) ss_quit ;;
       a)
-        for (( i = 0; i < n; i++ )); do marks[i]=1; done
+        for (( i = 0; i < n; i++ )); do
+          sig="$(ss_signal_label "${SS_INPUTS[i]}")"
+          if [[ -n "$sig" ]]; then
+            marks[i]=0
+          else
+            marks[i]=1
+          fi
+        done
         def=d
         ;;
       n)
