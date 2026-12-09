@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# v. 20261209.171902 - trap INT/TERM to restore TTY after Ctrl-C in arrow menu
 # v. 20261116.161500 - Up/Down arrow menu (shared script_arrow_menu); drop dialog
 # v. 20261116.112100 - dialog --menu when dialog is installed (arrows + tags); key menu fallback
 # v. 20261115.184800 - keys 10+: letter suffix (v9 then va, vb…); always two chars
@@ -9,6 +10,8 @@
 # v. 20261115.184000 - two-column menu (Audio/Video | rest); no default selection
 # v. 20261115.183600 - AV menu: list audio/media/video scripts; single-key pick, no Enter
 #
+# 2026.12.09 - v. 0.5.1 - Restore cursor/echo on Ctrl-C (av.sh does not source the full
+#   header INT trap; shared script_arrow_menu also restores, this is a safety net).
 # 2026.11.16 - v. 0.5.0 - Prefer shared script_arrow_menu (Up/Down + Enter; tags a1/v2/…).
 #   No dialog(1). Typed two-column key menu remains the non-TTY / missing-helper fallback.
 # 2026.11.16 - v. 0.4.0 - when dialog(1) is installed and stdin/stdout are a TTY, use dialog
@@ -31,7 +34,20 @@
 set -o nounset
 set -o pipefail
 
-SCRIPT_VERSION="0.5.0"
+SCRIPT_VERSION="0.5.1"
+
+# av.sh only loads the arrow-menu helpers (not the full header), so install a local
+# safety net for Ctrl-C leaving stty -echo / hidden cursor behind.
+av_tty_cleanup() {
+  if declare -F script_arrow_menu_restore_tty >/dev/null 2>&1; then
+    script_arrow_menu_restore_tty
+  else
+    stty sane 2>/dev/null || true
+    printf '\033[?25h' 2>/dev/null || true
+  fi
+}
+trap 'av_tty_cleanup; exit 130' INT
+trap 'av_tty_cleanup; exit 143' TERM
 
 # 1..9 → digit; 10+ → a,b,c… (q skipped so it never looks like quit).
 AV_LETTER_SUFFIXES="abcdefghijklmnoprstuvwxyz"

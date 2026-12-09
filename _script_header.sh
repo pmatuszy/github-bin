@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261209.171902 - script_arrow_menu: restore TTY on Ctrl-C; redraw by real line count (multi-line labels)
 # v. 20261206.173936 - optional boxes/figlet: detect a tty before the install prompt; no error box when skipped
 # v. 20261120.090500 - script_resolve_tool_bin; SCRIPT_CURL_BIN / SCRIPT_DF_BIN (known path, else type -P)
 # v. 20261120.084500 - SCRIPT_ENV_BIN: /bin/env, else /usr/bin/env, else type -P env (scripts must not hard-code /bin/env)
@@ -23,6 +24,9 @@
 # v. 20260716.173600 - print_version_banner uses CALLER_SCRIPT version fields
 # v. 20260716.163300 - versioning v. YYYYMMDD.HH24MISS; parse first # v. YYYYMMDD.HHMMSS line
 
+# 2026.12.09 - v. 1.73.171902 - script_arrow_menu: trap INT/TERM/EXIT to restore stty + cursor
+#                        after Ctrl-C; redraw uses measured visual rows (embedded newlines and
+#                        terminal wrap) plus clear-to-end so multi-line Yes/No labels do not spam.
 # 2026.12.06 - v. 1.72.173936 - boxes and figlet are optional. A real terminal is detected before
 #                        that check, so an interactive root session is asked to install them.
 #                        A skipped or non-interactive run continues with plain text and does not
@@ -437,11 +441,17 @@ function ctrl_c() {
   echo
   echo "** Trapped CTRL-C - cleaning up...."
   echo
+  if declare -F script_arrow_menu_restore_tty >/dev/null 2>&1; then
+    script_arrow_menu_restore_tty
+  else
+    stty sane 2>/dev/null || true
+    printf '\033[?25h' 2>/dev/null || true
+  fi
   if [ -n "${STY:-}" ]; then    # checking if we are running within screen
     # I am setting the screen window title to the script name
     echo -ne "${tcScrTitleStart}${CALLER_SCRIPT_BASENAME}${tcScrTitleEnd}"
   fi
-  exit
+  exit 130
 }
 #######################################################################################
 #######################################################################################
@@ -719,7 +729,35 @@ script_arrow_menu_restore_tty() {
   if [[ -n "${SCRIPT_ARROW_STTY:-}" ]]; then
     stty "$SCRIPT_ARROW_STTY" 2>/dev/null || true
     SCRIPT_ARROW_STTY=""
+  else
+    # Fallback when Ctrl-C hit before stty -g was saved, or restore already ran.
+    stty sane 2>/dev/null || true
   fi
+}
+
+# Terminal width for wrap-aware row counting (floor 20, default 80).
+script_arrow_cols() {
+  local cols
+  cols="$(tput cols 2>/dev/null || true)"
+  if [[ ! "$cols" =~ ^[0-9]+$ ]] || (( cols < 20 )); then
+    cols=80
+  fi
+  printf '%s' "$cols"
+}
+
+# How many terminal rows a text block occupies (explicit newlines + wrap at COLS).
+script_arrow_visual_rows() {
+  local text="$1" cols="${2:-80}" line len rows=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    len=${#line}
+    if (( len <= 0 )); then
+      ((++rows)) || true
+    else
+      (( rows += (len + cols - 1) / cols )) || true
+    fi
+  done <<< "$text"
+  (( rows < 1 )) && rows=1
+  printf '%s' "$rows"
 }
 
 script_arrow_choice() {
@@ -840,42 +878,95 @@ script_arrow_menu() {
     return 0
   fi
 
+  # Emit a (possibly multi-line) block, count visual rows into `rows`.
+  # ANSI color codes are stripped before width math so wrap counts match the screen.
+  script_arrow_menu_emit() {
+    local block="$1" cols="$2" line bare len
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      printf '%s\n' "$line"
+      bare="$(printf '%s' "$line" | sed -E 's/\x1B\[[0-9;]*m//g')"
+      len=${#bare}
+      if (( len <= 0 )); then
+        ((++rows)) || true
+      else
+        (( rows += (len + cols - 1) / cols )) || true
+      fi
+    done <<< "$block"
+  }
+
   script_arrow_menu_draw() {
-    local j
+    local j cols mark_txt body first_line rest
+    cols="$(script_arrow_cols)"
+    rows=0
     for (( j = 0; j < n; j++ )); do
       key_disp="$(script_arrow_key_disp "${keys[j]}" "$def_key")"
-      mark="$(script_arrow_def_mark "${keys[j]}" "$def_key" "${labels[j]}")"
+      mark_txt="$(script_arrow_def_mark "${keys[j]}" "$def_key" "${labels[j]}")"
+      body="${labels[j]}${mark_txt}"
+      first_line="${body%%$'\n'*}"
+      if [[ "$body" == *$'\n'* ]]; then
+        rest="${body#*$'\n'}"
+      else
+        rest=""
+      fi
       if (( j == idx )); then
         if (( SCRIPT_USE_COLORS )); then
-          printf ' %s>%s [%s] %s%s%s%s\n' \
-            "$SCRIPT_C_G" "$SCRIPT_C_0" "$key_disp" \
-            "$SCRIPT_C_G" "${labels[j]}" "$mark" "$SCRIPT_C_0"
+          script_arrow_menu_emit \
+            " ${SCRIPT_C_G}>${SCRIPT_C_0} [${key_disp}] ${SCRIPT_C_G}${first_line}${SCRIPT_C_0}" \
+            "$cols"
+          if [[ -n "$rest" ]]; then
+            script_arrow_menu_emit "${SCRIPT_C_G}${rest}${SCRIPT_C_0}" "$cols"
+          fi
         else
-          printf ' > [%s] %s%s\n' "$key_disp" "${labels[j]}" "$mark"
+          script_arrow_menu_emit " > [${key_disp}] ${first_line}" "$cols"
+          if [[ -n "$rest" ]]; then
+            script_arrow_menu_emit "$rest" "$cols"
+          fi
         fi
       else
-        line="   [${key_disp}] ${labels[j]}${mark}"
-        if declare -F script_echo_option >/dev/null 2>&1; then
+        line="   [${key_disp}] ${first_line}"
+        if declare -F script_echo_option >/dev/null 2>&1 && [[ "$line" == *'(default)'* || "$line" == *'(oldest - default)'* ]]; then
+          # script_echo_option only highlights default markers on a single line.
           script_echo_option "$line"
+          (( rows += $(script_arrow_visual_rows "$line" "$cols") )) || true
         else
-          printf '%s\n' "$line"
+          script_arrow_menu_emit "$line" "$cols"
+        fi
+        if [[ -n "$rest" ]]; then
+          script_arrow_menu_emit "$rest" "$cols"
         fi
       fi
     done
     if (( SCRIPT_USE_COLORS )); then
-      printf '  %sUp/Down move · Enter/Space select · or press a listed key%s\n' \
-        "$SCRIPT_C_G" "$SCRIPT_C_0"
+      script_arrow_menu_emit \
+        "  ${SCRIPT_C_G}Up/Down move · Enter/Space select · or press a listed key${SCRIPT_C_0}" \
+        "$cols"
     else
-      echo "  Up/Down move · Enter/Space select · or press a listed key"
+      script_arrow_menu_emit \
+        "  Up/Down move · Enter/Space select · or press a listed key" \
+        "$cols"
     fi
+  }
+
+  script_arrow_menu_redraw() {
+    if (( rows > 0 )); then
+      # Move to the top of the previous draw, then erase everything below.
+      printf '\033[%dA\033[J' "$rows"
+    fi
+    script_arrow_menu_draw
   }
 
   SCRIPT_ARROW_STTY="$(stty -g 2>/dev/null || true)"
   stty -echo -icanon min 1 time 0 2>/dev/null || true
   printf '\033[?25l'
+  # Preserve caller INT trap (e.g. av.sh safety net or header ctrl_c).
+  local prev_int_trap
+  prev_int_trap="$(trap -p INT)"
+  # Always restore TTY if the menu is interrupted or exits for any reason.
+  trap 'script_arrow_menu_restore_tty' EXIT
+  trap 'script_arrow_menu_restore_tty; trap - EXIT; exit 130' INT
+  trap 'script_arrow_menu_restore_tty; trap - EXIT; exit 143' TERM
   script_arrow_flush_stdin
   script_arrow_menu_draw
-  rows=$((n + 1))
 
   while (( ! accepted )); do
     byte=""
@@ -891,16 +982,14 @@ script_arrow_menu() {
             if (( idx > 0 )); then
               idx=$((idx - 1))
             fi
-            printf '\033[%dA' "$rows"
-            script_arrow_menu_draw
+            script_arrow_menu_redraw
             continue
             ;;
           B)
             if (( idx < n - 1 )); then
               idx=$((idx + 1))
             fi
-            printf '\033[%dA' "$rows"
-            script_arrow_menu_draw
+            script_arrow_menu_redraw
             continue
             ;;
         esac
@@ -928,14 +1017,19 @@ script_arrow_menu() {
         idx=$i
         REPLY="$ch"
         accepted=1
-        printf '\033[%dA' "$rows"
-        script_arrow_menu_draw
+        script_arrow_menu_redraw
         break
       fi
     done
   done
 
+  trap - EXIT INT TERM
   script_arrow_menu_restore_tty
+  if [[ -n "$prev_int_trap" ]]; then
+    eval "$prev_int_trap"
+  elif declare -F ctrl_c >/dev/null 2>&1; then
+    trap ctrl_c INT
+  fi
   return 0
 }
 
