@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261211.095704 - 70mai: offer delete of leftover NO*/EV* under existing merges; do not chain when end→start hole ≥5s
 # v. 20261204.075500 - Panasonic HC-X camcorder clips (…_Panasonic_HC-X….MP4): suggest merging only when the gap to the adjacent clip is between -1 s and +1 s (inclusive)
 # v. 20261204.075100 - Panasonic HC-X handheld: detect by exiftool metadata (Device Manufacturer Panasonic, Device Model Name HC-X…) as well as filename; gap rule and "Panasonic HC-X…" label use it
 # v. 20261204.074900 - time-chain merges: metadata label is the rename label (e.g. Panasonic HC-X1600), not always Contour+2 Camera; remux message says Time-chain group
@@ -187,6 +188,11 @@
 
 # 2026.12.04 - v. 0.15.181 - Panasonic HC-X handheld is recognised from exiftool metadata (Device Manufacturer Panasonic, Device Model Name HC-X…), not only from the rename.sh filename; the ±1 s gap rule and the "Panasonic HC-X…" time-chain label apply to such clips even when the name has no label. Results are cached per file.
 # 2026.12.04 - v. 0.15.180 - Time-chain merges (size-split / suspect, any rename label) write the rename label into Title/Description/Comment (e.g. "Panasonic HC-X1600", "Other Cam") instead of always "Contour+2 Camera"; bare, NVenc and Contour-labelled names keep "Contour+2 Camera". Remux prompt says "Time-chain group" instead of "Contour group".
+# 2026.12.11 - v. 0.15.183 - 70mai: when a merge already exists and its NO*/EV* sources are still
+#   in the folder, the plan lists them and offers to delete those leftovers (merged file kept).
+#   Journeys no longer chain across an end→start hole of 5s or more (PGM_DASHCAM_MAX_HOLE_SEC);
+#   the old start-to-start-only join path is removed so every link needs that hole check.
+#   Dual front/back hole splits (PGM_DASHCAM_DUAL_HOLE_SEC) remain as an extra stop rule.
 # 2026.12.04 - v. 0.15.182 - Panasonic HC-X gap rule widened: clips are paired only when the gap to the adjacent clip is between -1 s and +1 s inclusive (0 s included), not only exactly ±1 s.
 # 2026.12.04 - v. 0.15.179 - Panasonic HC-X camcorder clips (handheld, not split by the camera) are paired for merging only when the gap to the adjacent clip is exactly +1 s or -1 s; other gaps (including the Contour 13–45 s suspect band) are no longer suggested for these clips. Other cameras are unchanged.
 # 2026.12.02 - v. 0.15.178 - Join/seam selection prompts ("View which join(s)/seam(s)? [all]:") now act immediately on single-key shortcuts (n, q, s, c, a) on a TTY without waiting for Enter, while numbers/ranges (e.g. 3, 1-3,5) still support Backspace/Ctrl-U editing and Enter to submit.
@@ -595,23 +601,23 @@ Merge behaviour:
     (classic Contour) or first-clip stem _concat_parts_01-NN.mp4 (labelled / small-gap).
   - Also groups 70mai-style clips NOYYYYMMDD-HHMMSS-NNNNNNX.MP4 and the same
     name starting with EV (same camera letter) into a continuous journey: ordered
-    by filename time, sequence number increases by 1, and the filename start times
-    are about one minute apart (default gap 50–90s; PGM_DASHCAM_MAX_GAP_SEC).
+    by filename time, sequence number increases by 1, and the end→start hole is
+    under 5s (PGM_DASHCAM_MAX_HOLE_SEC; a hole of 5s or more is not suggested for merge).
     An EV clip is an event in that same recording. When its sequence number is the
     next one, it stays in the journey, on the front camera and on the back camera,
-    even though it starts closer than a minute to the clips around it.
-    A hole after a clip splits a journey only when front and back both show a gap
-    of at least about 10 s near the same time (PGM_DASHCAM_DUAL_HOLE_SEC; raise it
-    to 20–30 if you want only longer stops). A gap on one camera alone stays in
-    the same journey (treated as a glitch). Matching front/back segments are listed
-    next to each other by start time.
+    when that hole limit still holds.
+    A dual hole (front and back both gap near the same time, PGM_DASHCAM_DUAL_HOLE_SEC)
+    also splits a journey. Matching front/back segments are listed next to each other
+    by start time.
     An EV clip often begins with a few seconds the previous clip already holds
     (pre-event footage). The script finds those seconds by comparing the last frame
     of the previous clip with the first frames of the EV clip, cuts the previous clip
     where the EV clip begins, and joins the group with ffmpeg concat (stream copy)
     so the join is continuous. No match means the clips are joined as they are.
     The sequence number restarts each day, so it is not used as the sort key.
-    A longer gap starts the next journey. The merged file is named from the first
+    When a …_FrontCam|BackCam_concat.mp4 already exists and its NO*/EV* sources are
+    still present, the plan lists them and offers to delete those leftovers.
+    The merged file is named from the first
     and last clip times plus the dashcam label (default 70mai-A510) and camera
     letter, for example 20260926_110627-20260926_130427_-_-_70mai-A510_FrontCam_concat.mp4.
     Date and time are joined with _, the start and the end with -, then _-_-_ before the dashcam name.
@@ -745,8 +751,13 @@ Environment:
                           Refuse Contour chain when prev duration < ratio × next
                           duration (default 0.5). Stops a short clip leading into a
                           much longer chapter (e.g. after a quick battery change).
-  PGM_DASHCAM_MAX_GAP_SEC Max seconds between 70mai clip start times to stay in one
-                          journey (default: 90). Gaps above this start a new group.
+  PGM_DASHCAM_MAX_GAP_SEC Max seconds between 70mai clip start times (default: 90).
+                          Kept for older docs; chaining mainly uses
+                          PGM_DASHCAM_MAX_HOLE_SEC.
+  PGM_DASHCAM_MAX_HOLE_SEC
+                          Max end→start pause (seconds) to keep two 70mai clips in
+                          one journey (default: 5). A hole of this many seconds or
+                          more is not suggested for merge.
   PGM_DASHCAM_EV_OVERLAP_TRIM
                           1 (default): cut the seconds an EV clip repeats from the end of
                           the previous 70mai clip. 0: join the clips as they are.
@@ -760,8 +771,7 @@ Environment:
   PGM_DASHCAM_DUAL_HOLE_SEC
                           Front and back must both show a hole at least this many
                           seconds (default: 10) near the same time before a 70mai
-                          journey splits there. A hole on one camera alone is kept
-                          in the same journey (likely a glitch).
+                          journey splits there (extra stop rule on top of MAX_HOLE).
   PGM_DASHCAM_DUAL_HOLE_ALIGN_SEC
                           How close the front and back holes must be in time to
                           count as the same stop (default: 60).
@@ -8505,6 +8515,8 @@ dashcam_local_epoch_tz_corr() {
 # A hole of this many seconds between a clip's real length and the next filename
 # is a short clip. A last file that is simply shorter than a minute is not.
 PGM_DASHCAM_SHORT_HOLE_SEC="${PGM_DASHCAM_SHORT_HOLE_SEC:-8}"
+# End→start pause of this many seconds or more: do not suggest merging 70mai clips.
+PGM_DASHCAM_MAX_HOLE_SEC="${PGM_DASHCAM_MAX_HOLE_SEC:-5}"
 # GPS points this far apart (UTC) start a new <trkseg> so a hole is a gap, not a line.
 PGM_DASHCAM_GPX_SEG_GAP_SEC="${PGM_DASHCAM_GPX_SEG_GAP_SEC:-8}"
 
@@ -9231,10 +9243,11 @@ pgm_write_gopro_gpx_if_merged() {
 
 # Existing 70mai merges are named …_START_DATE_START_TIME-END_DATE_END_TIME_-_-_LABEL_FrontCam_concat.mp4
 # (END = start of the last clip). A NO*/EV* clip of the same camera that starts inside that span is
-# already in the merge, so it is left out of new journeys. Notes go to PGM_DASHCAM_COVERED_NOTES.
+# already in the merge, so it is left out of new journeys. Notes go to PGM_DASHCAM_COVERED_NOTES
+# as "source_path<TAB>merge_path" so leftovers can be offered for deletion.
 dashcam_filter_already_merged() {
   local -n _list=$1
-  local f base epoch cam covered ms me mcam mbase m
+  local f base epoch cam covered ms me mcam mpath m
   local d1 t1 d2 t2 cam_word
   local n=${#_list[@]}
   local -a kept=() merged=()
@@ -9249,7 +9262,7 @@ dashcam_filter_already_merged() {
       ms=$(gopro_datetime_to_epoch "$d1" "$t1" 2>/dev/null) || continue
       me=$(gopro_datetime_to_epoch "$d2" "$t2" 2>/dev/null) || continue
       if [[ "$cam_word" == FrontCam ]]; then mcam=F; else mcam=B; fi
-      merged+=("${ms} ${me} ${mcam} ${base}")
+      merged+=("${ms}"$'\t'"${me}"$'\t'"${mcam}"$'\t'"${f}")
     fi
   done
   if (( ${#merged[@]} == 0 )); then
@@ -9272,14 +9285,14 @@ dashcam_filter_already_merged() {
     }
     covered=""
     for m in "${merged[@]}"; do
-      read -r ms me mcam mbase <<< "$m"
+      IFS=$'\t' read -r ms me mcam mpath <<< "$m"
       if [[ "$mcam" == "$cam" ]] && (( epoch >= ms && epoch <= me )); then
-        covered="$mbase"
+        covered="$mpath"
         break
       fi
     done
     if [[ -n "$covered" ]]; then
-      PGM_DASHCAM_COVERED_NOTES+=("${base}"$'\t'"${covered}")
+      PGM_DASHCAM_COVERED_NOTES+=("${f}"$'\t'"${covered}")
     else
       kept+=("$f")
     fi
@@ -9300,14 +9313,17 @@ dashcam_end_epoch_of() {
   awk -v s="$s" -v d="$d" 'BEGIN { printf "%d", s + d + 0.5 }'
 }
 
-# A merged journey file joins the next file of its camera when that file starts 5 s before
-# to max seconds after the previous file ends (the old start-to-start rule does not fit a long file).
+# Two 70mai clips (or a merge piece + next clip) stay in one journey when the next starts
+# a little before … under max_hole seconds after the previous ends. Default max_hole is 5
+# (PGM_DASHCAM_MAX_HOLE_SEC): a hole of 5s or more does not chain (do not suggest merge).
 dashcam_piece_chain_ok() {
-  local prev_f="$1" prev_s="$2" cur_s="$3" max="$4" prev_e gap
+  local prev_f="$1" prev_s="$2" cur_s="$3" max_hole="${4:-${PGM_DASHCAM_MAX_HOLE_SEC:-5}}" prev_e gap
   [[ -n "$prev_s" && -n "$cur_s" ]] || return 1
+  [[ "$max_hole" =~ ^[0-9]+$ ]] || max_hole=5
   prev_e=$(dashcam_end_epoch_of "$prev_f" "$prev_s") || return 1
   gap=$(( cur_s - prev_e ))
-  (( gap >= -5 && gap <= max ))
+  # Allow slight overlap (-5) but refuse a pause of max_hole seconds or more.
+  (( gap >= -5 && gap < max_hole ))
 }
 
 # Merged journey files whose clips were deleted are still listed as orphans; skip the ones chained into a plan.
@@ -9317,6 +9333,98 @@ dashcam_piece_is_chained() {
     [[ "$p" == "$1" ]] && return 0
   done
   return 1
+}
+
+# After the plan: when …_concat.mp4 exists and its NO*/EV* sources are still here, offer to delete them.
+# Uses PGM_DASHCAM_COVERED_NOTES (source_path<TAB>merge_path). Return 2 = quit.
+dashcam_offer_delete_covered_sources() {
+  local cov src merge choice
+  local -a merges=() srcs=()
+  local -A by_merge=() seen_merge=()
+  local n_total=0
+
+  (( ${#PGM_DASHCAM_COVERED_NOTES[@]} )) || return 0
+  if (( KEEP_INPUTS_FOR_RUN )); then
+    return 0
+  fi
+
+  for cov in "${PGM_DASHCAM_COVERED_NOTES[@]}"; do
+    IFS=$'\t' read -r src merge <<< "$cov"
+    [[ -n "$src" && -n "$merge" ]] || continue
+    [[ -f "$src" ]] || continue
+    [[ -f "$merge" ]] || continue
+    if [[ -z "${seen_merge[$merge]+x}" ]]; then
+      seen_merge["$merge"]=1
+      merges+=("$merge")
+    fi
+    by_merge["$merge"]+="${src}"$'\n'
+    n_total=$(( n_total + 1 ))
+  done
+  (( n_total )) || return 0
+
+  echo
+  echo "$(pgm_ts) Leftover 70mai sources: ${n_total} file(s) still present under ${#merges[@]} existing merge(s)."
+  echo "  Merged output stays; these are the original NO*/EV* chapters that were not deleted after merge."
+  echo
+
+  if (( DO_YES )) || (( ! script_is_run_interactively )); then
+    echo "$(pgm_ts) Leaving leftover sources (use interactive run to delete, or pass nothing under -y)."
+    return 0
+  fi
+
+  pgm_print_question "Delete leftover 70mai source chapters under existing merges?"
+  pgm_arrow_menu n \
+    "y|Yes — review each merge and delete its leftover sources" \
+    "n|No — keep the leftover sources" \
+    "k|Never delete input files for the rest of this run" \
+    "q|Quit"
+  choice="$REPLY"
+  case "$choice" in
+    n)
+      echo "$(pgm_ts) Leftover sources kept."
+      return 0
+      ;;
+    k)
+      KEEP_INPUTS_FOR_RUN=1
+      echo "$(pgm_ts) Input files kept for the rest of this run."
+      return 0
+      ;;
+    q)
+      echo "$(pgm_ts) Quit."
+      return 2
+      ;;
+    y) ;;
+    *)
+      echo "$(pgm_ts) Leftover sources kept."
+      return 0
+      ;;
+  esac
+
+  for merge in "${merges[@]}"; do
+    srcs=()
+    while IFS= read -r src || [[ -n "$src" ]]; do
+      [[ -z "$src" ]] && continue
+      [[ -f "$src" ]] || continue
+      srcs+=("$src")
+    done <<< "${by_merge[$merge]}"
+    (( ${#srcs[@]} )) || continue
+    if (( KEEP_INPUTS_FOR_RUN )); then
+      echo "$(pgm_ts) Input files kept (for the rest of this run)."
+      return 0
+    fi
+    echo
+    printf '  Merge: %s\n' "${merge##*/}"
+    printf '  Leftover sources (%d):\n' "${#srcs[@]}"
+    for src in "${srcs[@]}"; do
+      printf '      %s\n' "${src##*/}"
+    done
+    echo
+    prompt_delete_merged_inputs already_merged "$merge" "${srcs[@]}" || {
+      local rc=$?
+      (( rc == 2 )) && return 2
+    }
+  done
+  return 0
 }
 
 # Print "cam\tnext_start_epoch\thole_sec" for consecutive same-camera clips with a hole ≥ min_hole.
@@ -9400,20 +9508,18 @@ dashcam_is_dual_hole_split() {
 
 # Group 70mai NO* and EV* singles into continuous journeys.
 # Same camera letter, ordered by filename time (the sequence number restarts each day).
-# Sequence +1 and a start gap of about one clip (default 50–90s) stay in one journey.
-# An EV clip with the next sequence number stays in that journey even when the gap
-# is shorter than a minute. A longer gap starts a new journey. Front and rear stay apart.
-# A hole after a clip splits the journey only when front and back both show a large enough
-# gap near the same time (PGM_DASHCAM_DUAL_HOLE_SEC). One camera alone does not split.
+# Sequence +1 and an end→start hole under PGM_DASHCAM_MAX_HOLE_SEC (default 5) stay in one journey.
+# A hole of that many seconds or more is not suggested for merge. Front and rear stay apart.
+# Dual front/back holes (PGM_DASHCAM_DUAL_HOLE_SEC) also split a journey.
 build_dashcam_journey_groups() {
   local -a kept=() new_groups=() keys_seen=() files=() key_files=() run=()
   local -a all_dash_files=() dual_split_epochs=()
   local -A by_key=()
-  local blob f base key prev_seq prev_kind prev_epoch cur_seq cur_kind cur_epoch gap min_gap max_gap joined rf
+  local blob f base key prev_seq prev_kind prev_epoch cur_seq cur_kind cur_epoch gap max_hole joined rf
   local dual_hole dual_align i=0 total=0
 
-  max_gap="${PGM_DASHCAM_MAX_GAP_SEC:-90}"
-  [[ "$max_gap" =~ ^[0-9]+$ ]] || max_gap=90
+  max_hole="${PGM_DASHCAM_MAX_HOLE_SEC:-5}"
+  [[ "$max_hole" =~ ^[0-9]+$ ]] || max_hole=5
   dual_hole="${PGM_DASHCAM_DUAL_HOLE_SEC:-10}"
   [[ "$dual_hole" =~ ^[0-9]+$ ]] || dual_hole=10
   dual_align="${PGM_DASHCAM_DUAL_HOLE_ALIGN_SEC:-60}"
@@ -9511,19 +9617,14 @@ build_dashcam_journey_groups() {
       if [[ -n "$prev_epoch" && -n "$cur_epoch" ]]; then
         gap=$(( cur_epoch - prev_epoch ))
       fi
-      min_gap=50
-      if [[ "$prev_kind" == EV || "$cur_kind" == EV ]]; then
-        min_gap=1
-      fi
       joined=0
       if [[ "$prev_kind" == PIECE || "$cur_kind" == PIECE ]]; then
-        if dashcam_piece_chain_ok "${run[-1]}" "$prev_epoch" "$cur_epoch" "$max_gap"; then
+        if dashcam_piece_chain_ok "${run[-1]}" "$prev_epoch" "$cur_epoch" "$max_hole"; then
           joined=1
         fi
-      elif [[ -n "$gap" ]] && (( cur_seq == prev_seq + 1 && gap >= min_gap && gap <= max_gap )); then
-        joined=1
-      elif (( cur_seq == prev_seq + 1 )) && dashcam_piece_chain_ok "${run[-1]}" "$prev_epoch" "$cur_epoch" "$max_gap"; then
-        # Short clip / one-camera glitch: keep going unless front and back both gap here.
+      elif (( cur_seq == prev_seq + 1 )) \
+        && dashcam_piece_chain_ok "${run[-1]}" "$prev_epoch" "$cur_epoch" "$max_hole"; then
+        # Continuous ~1-min clips (hole ~0) and short restarts join; hole ≥ max_hole does not.
         joined=1
       fi
       # Only the first clip after a dual hole splits (tol 2 s). dual_align is for
@@ -9925,15 +10026,15 @@ print_group_plan() {
   fi
   if (( ${#PGM_DASHCAM_COVERED_NOTES[@]} )); then
     local cov cb mb
-    echo "Already in an earlier 70mai merge (left out of new journeys):"
+    echo "Leftover 70mai sources still present under an existing merge (suggest delete; merged file stays):"
     for cov in "${PGM_DASHCAM_COVERED_NOTES[@]}"; do
       IFS=$'\t' read -r cb mb <<< "$cov"
-      printf '      %s  (in %s)\n' "$cb" "$mb"
+      printf '      %s  (in %s)\n' "${cb##*/}" "${mb##*/}"
     done
     echo
   fi
   if (( dashcam_groups > 0 )); then
-    echo "Merge candidates (70mai NO* and EV* continuous journey; sequence +1, about a minute between normal starts, an event clip may start sooner; a longer gap starts a new journey):"
+    echo "Merge candidates (70mai NO* and EV* continuous journey; sequence +1, end→start hole under ${PGM_DASHCAM_MAX_HOLE_SEC:-5}s; a longer hole is not suggested):"
     gidx=0
     for blob in "${GROUP_BLOBS[@]}"; do
       group_files_to_array "$blob" files
@@ -11881,6 +11982,14 @@ do_merge() {
   pgm_join_preview_cleanup_dir "$(pwd)"
 
   print_group_plan "${sorted_mp4[@]}"
+
+  if (( ! FORCE_MERGE )); then
+    dashcam_offer_delete_covered_sources || {
+      local covered_rc=$?
+      (( covered_rc == 2 )) && return 2
+      return 1
+    }
+  fi
 
   local -A GPX_BATCH_SKIP=()
   if (( ! FORCE_MERGE )); then
