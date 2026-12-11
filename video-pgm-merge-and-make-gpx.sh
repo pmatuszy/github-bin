@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261211.100607 - progress while checking orphan merges and building the 70mai journey table after the plan
 # v. 20261211.095704 - 70mai: offer delete of leftover NO*/EV* under existing merges; do not chain when end→start hole ≥5s
 # v. 20261204.075500 - Panasonic HC-X camcorder clips (…_Panasonic_HC-X….MP4): suggest merging only when the gap to the adjacent clip is between -1 s and +1 s (inclusive)
 # v. 20261204.075100 - Panasonic HC-X handheld: detect by exiftool metadata (Device Manufacturer Panasonic, Device Model Name HC-X…) as well as filename; gap rule and "Panasonic HC-X…" label use it
@@ -186,6 +187,10 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.11 - v. 0.15.184 - After the standalone list, show rewriting progress while scanning
+#   merged outputs for missing input chapters (orphan check) and while ffprobe-building the
+#   70mai journey table, so a large folder no longer looks hung. Leftover-delete offer prints
+#   a short "Preparing…" line before the menu.
 # 2026.12.04 - v. 0.15.181 - Panasonic HC-X handheld is recognised from exiftool metadata (Device Manufacturer Panasonic, Device Model Name HC-X…), not only from the rename.sh filename; the ±1 s gap rule and the "Panasonic HC-X…" time-chain label apply to such clips even when the name has no label. Results are cached per file.
 # 2026.12.04 - v. 0.15.180 - Time-chain merges (size-split / suspect, any rename label) write the rename label into Title/Description/Comment (e.g. "Panasonic HC-X1600", "Other Cam") instead of always "Contour+2 Camera"; bare, NVenc and Contour-labelled names keep "Contour+2 Camera". Remux prompt says "Time-chain group" instead of "Contour group".
 # 2026.12.11 - v. 0.15.183 - 70mai: when a merge already exists and its NO*/EV* sources are still
@@ -4000,12 +4005,23 @@ print_orphan_concat_section() {
   local -a all_mp4=("$@")
   local f base cam stem proxy first last expected found note sep sz
   local kind start_key end_key
-  local -a orphans=()
+  local -a orphans=() concat_files=()
+  local i=0 n=0
   PGM_ORPHAN_CONCAT_COUNT=0
 
   for f in "${all_mp4[@]}"; do
     base="${f##*/}"
     is_concat_output_basename "$base" || continue
+    concat_files+=("$f")
+  done
+  n=${#concat_files[@]}
+  if (( n > 0 )); then
+    echo "$(pgm_ts) Checking merged outputs for missing input chapters…"
+  fi
+  for f in "${concat_files[@]}"; do
+    (( i++ )) || true
+    base="${f##*/}"
+    pgm_progress_update "Orphan merges" "$i" "$n" "$f"
     if dashcam_piece_is_chained "$f"; then
       continue
     fi
@@ -4039,6 +4055,7 @@ print_orphan_concat_section() {
     fi
     orphans+=( "${f}|${note}|${stem}|${cam}|${first}|${last}|${expected}|${found}|gopro|" )
   done
+  pgm_progress_end
 
   PGM_ORPHAN_CONCAT_COUNT=${#orphans[@]}
   (( PGM_ORPHAN_CONCAT_COUNT > 0 )) || return 0
@@ -9348,6 +9365,7 @@ dashcam_offer_delete_covered_sources() {
     return 0
   fi
 
+  echo "$(pgm_ts) Preparing leftover-source delete offer…"
   for cov in "${PGM_DASHCAM_COVERED_NOTES[@]}"; do
     IFS=$'\t' read -r src merge <<< "$cov"
     [[ -n "$src" && -n "$merge" ]] || continue
@@ -10176,15 +10194,26 @@ print_group_plan() {
   fi
   print_orphan_concat_section "${all_mp4[@]}"
   # Journey table before the summary and the GPX question: planned 70mai groups, one row per journey.
-  local -a plan_spans=()
-  local plan_line
+  local -a plan_spans=() plan_blobs=()
+  local plan_line plan_i=0 plan_n=0
   for blob in "${GROUP_BLOBS[@]}"; do
     group_files_to_array "$blob" files
     (( ${#files[@]} >= 2 )) || continue
     group_is_dashcam "${files[@]}" || continue
+    plan_blobs+=("$blob")
+  done
+  plan_n=${#plan_blobs[@]}
+  if (( plan_n > 0 )); then
+    echo "$(pgm_ts) Building 70mai journey table…"
+  fi
+  for blob in "${plan_blobs[@]}"; do
+    (( plan_i++ )) || true
+    group_files_to_array "$blob" files
+    pgm_progress_update "Journey spans" "$plan_i" "$plan_n" "${files[0]}"
     plan_line=$(dashcam_group_span_line "${files[@]}") || continue
     [[ -n "$plan_line" ]] && plan_spans+=("$plan_line")
   done
+  pgm_progress_end
   dashcam_print_journey_table plan_spans "70mai journeys in this plan (front and back that overlap in time are one journey):"
   local breakdown=""
   (( part_groups > 0 )) && breakdown+="${breakdown:+, }${part_groups} _part_XX"
