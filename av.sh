@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# v. 20261219.214303 - if a menu script is not executable, say so and suggest chmod +x
 # v. 20261219.200742 - after a launched script finishes, return to the same AV menu row
 #   (menu redraw speed lives in _script_header.sh)
 # v. 20261219.200112 - menu blurbs, ? runs --help and returns to the same row; two-char tags
@@ -13,6 +14,8 @@
 # v. 20261115.184000 - two-column menu (Audio/Video | rest); no default selection
 # v. 20261115.183600 - AV menu: list audio/media/video scripts; single-key pick, no Enter
 #
+# 2026.12.19 - v. 0.6.2 - If a chosen script is not executable, stay in the menu and
+#   print the chmod +x command instead of only the shell Permission denied line.
 # 2026.12.19 - v. 0.6.1 - After a launched script finishes, reopen the menu on the same
 #   row (script name). av.sh stays running instead of replacing itself with exec.
 # 2026.12.19 - v. 0.6.0 - Show a short blurb beside each script; [?] runs that script
@@ -43,7 +46,7 @@
 set -o nounset
 set -o pipefail
 
-SCRIPT_VERSION="0.6.1"
+SCRIPT_VERSION="0.6.2"
 
 # av.sh only loads the arrow-menu helpers (not the full header), so install a local
 # safety net for Ctrl-C leaving stty -echo / hidden cursor behind.
@@ -445,6 +448,21 @@ av_arrow_choice() {
   return 0
 }
 
+# 0 when PATH can be executed. Otherwise print the missing execute bit and the fix.
+av_suggest_chmod_if_needed() {
+  local path="$1"
+  if [[ ! -e "$path" ]]; then
+    printf 'Missing: %s\n' "$path" >&2
+    return 1
+  fi
+  if [[ ! -x "$path" ]]; then
+    printf 'Not executable: %s\n' "$path" >&2
+    printf 'Fix: chmod +x %s\n' "$path" >&2
+    return 1
+  fi
+  return 0
+}
+
 # Run NAME as a child so av.sh can reopen the menu on the same row afterwards.
 # Ctrl-C stops the child; av.sh restores the TTY and returns to the menu.
 av_run_chosen() {
@@ -458,6 +476,10 @@ av_run_chosen() {
   rc=$?
   trap 'av_tty_cleanup; exit 130' INT
   av_tty_cleanup
+  if (( rc == 126 )); then
+    printf 'Permission denied: %s\n' "$dir/$name" >&2
+    printf 'Fix: chmod +x %s\n' "$dir/$name" >&2
+  fi
   return "$rc"
 }
 
@@ -471,7 +493,9 @@ av_show_help_and_wait() {
   if [[ "$name" == "av.sh" ]]; then
     show_help
   elif [[ -f "$dir/$name" ]]; then
-    "$dir/$name" --help || true
+    if av_suggest_chmod_if_needed "$dir/$name"; then
+      "$dir/$name" --help || true
+    fi
   else
     printf 'Missing: %s\n' "$dir/$name" >&2
   fi
@@ -641,9 +665,9 @@ main() {
       printf 'No script on [%s] — try again (no default).\n' "$av_choice_key"
       continue
     fi
-    if [[ ! -x "$dir/$chosen" && ! -f "$dir/$chosen" ]]; then
-      printf 'Missing: %s\n' "$dir/$chosen" >&2
-      exit 1
+    if ! av_suggest_chmod_if_needed "$dir/$chosen"; then
+      (( use_arrows )) || av_build_menu_maps
+      continue
     fi
     printf 'Running: %s\n' "$chosen"
     av_run_chosen "$dir" "$chosen" "${forward[@]+"${forward[@]}"}"
