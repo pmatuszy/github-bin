@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.224200 - per-file camera profile with best guess as default; batch size prompt accepts q to quit
 # v. 20261219.222601 - mismatch menu defaults to Merge; [s] writes Proposed on later files with the same Current
 # v. 20261219.215639 - camera profile menu uses two-digit numbers so the list is easier to read
 # v. 20261219.214913 - add camera profiles for the phones, cameras, camcorders, and dashcams already handled by rename
@@ -25,6 +26,11 @@
 # v. 20261115.091000 - Contour profile is Contour+2 only (drop ROAM/GPS generics)
 # v. 20261115.090000 - initial: set Make/Model/Comment camera profiles (Contour, GoPro, 70mai, custom)
 #
+# 2026.12.19 - v. 0.1.21 - Ask for the camera profile on each file, with the best guess as the default.
+#   Empty Make/Model/Comment is guessed from Device Model Name, Camera Model Name, Android Model,
+#   Handler Description, firmware, and rename.sh filename labels. [s] on the profile question reuses
+#   the chosen profile for later files with the same guess. --camera still forces one profile.
+#   The batch-size prompt accepts q to quit.
 # 2026.12.19 - v. 0.1.20 - When tags already exist but differ, Merge is the default. [s] writes Proposed on this file
 #   and on every later file whose Current Make, Model, and Comment are exactly the same.
 # 2026.12.19 - v. 0.1.19 - Camera profile menu shows two-digit numbers in brackets; --camera still uses profile ids.
@@ -80,14 +86,21 @@ scripts can detect Contour+2 / GoPro / 70mai without guessing from the file
 name alone. Exact matches are skipped. If tags are already filled but diffe
 from the profile, you are asked what to do (overwrite / merge empties / keep).
 
+Without --camera, each file asks for its own camera profile. The best guess
+is the default: existing Make/Model/Comment first, then Device Model Name,
+Camera Model Name, Android Model, Handler Description, firmware, and
+rename.sh filename labels such as _GoPro_Mission1_Pro or _Panasonic_HC-X1600.
+Enter accepts the guess. --camera PROFILE still forces one profile for the
+whole run and skips the per-file profile questions.
+
 Work is batched: for each batch the script asks every decision first, then
 writes tags for that batch (so you are not waiting on exiftool between
 prompts). Default batch size is all files when there are 50 or fewer;
-otherwise 50 (overridable).
+otherwise 50 (overridable). The batch-size prompt accepts q to quit.
 
 With no FILE or DIR, scan the current directory (not subdirectories unless -r).
 
-Camera profiles (--camera or interactive menu):
+Camera profiles (--camera or the per-file menu):
   contour-plus-2  Make=Contour  Model=Contour+2  Comment=Contour+2 Camera
                   (aliases: contour+2, contour2, contour)
   gopro           Make=GoPro    Model=GoPro      Comment=GoPro
@@ -131,21 +144,32 @@ Options:
   -h, --help           Show this help and exit.
   -v, --version        Print script version and exit.
   --history            Print script changelog from the header and exit.
-  -y, --yes            Apply without asking (needs --camera, or custom via
-                       --make / --model). Safe: only tags files where Make,
-                       Model, and Comment are all empty; keeps differing
-                       existing tags.
+  -y, --yes            Apply without asking. With --camera, use that profile.
+                       Without --camera, use each file's guessed profile.
+                       Safe: only tags files where Make, Model, and Comment
+                       are all empty; keeps differing existing tags. Files
+                       with no guess are skipped.
   -r, --recursive      Also scan subdirectories.
   --dry-run            Show what would change; do not write.
   --verbose            Print current tags even when already matching.
   --batch-size N       Decide/apply this many files per batch (default: all
                        if ≤50 files, else 50).
-  --camera PROFILE     One of the profile ids listed above, or custom.
+  --camera PROFILE     Force one profile for every file (ids listed above,
+                       or custom). Skips per-file profile questions.
   --make TEXT          Custom Make (implies --camera custom when set with --model).
   --model TEXT         Custom Model.
 
 Interactive keys (per file, when not -y) — decisions only; writes run afte
 the batch's questions:
+  Camera profile (when --camera is not set):
+  Enter / guessed number   Accept the guessed profile (default)
+  [s] Same guess: use this profile for later files with the same guess
+  [b] Begin apply now — write answers so far; ask the rest late
+  [z] Change batch size (extends or shortens this decide round)
+  [n] Skip this file
+  [q] Quit (abandons unapplied plans for the current batch)
+  If there is no guess, choose a profile number explicitly (no default).
+
   Empty tags:
   [Y] Apply this file (default)
   [a] Apply this file and every later empty file (still ask when tags exist)
@@ -171,8 +195,14 @@ Ctrl-C during a write stops exiftool and removes that file's *_exiftool_tmp.
 Needs: exiftool.
 
 Examples:
+  $(script_live_basename) .
+      Guess a camera profile per file and ask, in batches.
+
   $(script_live_basename) --camera contour-plus-2 .
       Tag Contour+2 on every video in this directory (asks per batch).
+
+  $(script_live_basename) -y --dry-run .
+      Plan guessed profiles for empty files; write nothing.
 
   $(script_live_basename) -y --camera contour+2 --dry-run .
       Plan Contour+2 tags; write nothing.
@@ -406,23 +436,280 @@ scm_print_decide_slot() {
   fi
 }
 
-# Sets SCM_CUR_MAKE / SCM_CUR_MODEL / SCM_CUR_COMMENT (may be empty).
+scm_norm_alnum() {
+  printf '%s' "$1" | tr '[:lower:]' '[:upper:]' | tr -cd 'A-Z0-9'
+}
+
+# Specific camera profile from free text. Generic GoPro / Contour / 70mai are left to later steps.
+scm_profile_id_from_text() {
+  local n
+  n="$(scm_norm_alnum "$1")"
+  [[ -n "$n" ]] || return 1
+  case "$n" in
+    *HCX1600*) printf '%s\n' panasonic-hc-x1600; return 0 ;;
+    *MISSION1PRO*|*GOPROMISSION1*) printf '%s\n' gopro-mission1-pro; return 0 ;;
+    *HERO12BLACK*|*GOPROHERO12*) printf '%s\n' gopro-hero12-black; return 0 ;;
+    *HERO10BLACK*|*GOPROHERO10*) printf '%s\n' gopro-hero10-black; return 0 ;;
+    *HERO7BLACK*|*GOPROHERO7*) printf '%s\n' gopro-hero7-black; return 0 ;;
+    *HERO6BLACK*|*GOPROHERO6*) printf '%s\n' gopro-hero6-black; return 0 ;;
+    *HERO4SILVER*|*GOPROHERO4*) printf '%s\n' gopro-hero4-silver; return 0 ;;
+    *SAMSUNGS25ULTRA*|*SMS938*) printf '%s\n' samsung-s25-ultra; return 0 ;;
+    *SAMSUNGS25PLUS*|*SMS936*) printf '%s\n' samsung-s25-plus; return 0 ;;
+    *SAMSUNGS25*|*SMS931*) printf '%s\n' samsung-s25; return 0 ;;
+    *SAMSUNGS24ULTRA*|*SMS928*) printf '%s\n' samsung-s24-ultra; return 0 ;;
+    *SAMSUNGS24PLUS*|*SMS926*) printf '%s\n' samsung-s24-plus; return 0 ;;
+    *SAMSUNGS24FE*|*SMS721*) printf '%s\n' samsung-s24-fe; return 0 ;;
+    *SAMSUNGS24*|*SMS921*) printf '%s\n' samsung-s24; return 0 ;;
+    *SAMSUNGS23ULTRA*|*SMS918*|*GALAXYS23ULTRA*) printf '%s\n' samsung-s23-ultra; return 0 ;;
+    *SAMSUNGS23PLUS*|*SMS916*) printf '%s\n' samsung-s23-plus; return 0 ;;
+    *SAMSUNGS23FE*|*SMS711*) printf '%s\n' samsung-s23-fe; return 0 ;;
+    *SAMSUNGS23*|*SMS911*) printf '%s\n' samsung-s23; return 0 ;;
+    *SAMSUNGS22ULTRA*|*SMS908*) printf '%s\n' samsung-s22-ultra; return 0 ;;
+    *SAMSUNGS22PLUS*|*SMS906*) printf '%s\n' samsung-s22-plus; return 0 ;;
+    *SAMSUNGS22*|*SMS901*) printf '%s\n' samsung-s22; return 0 ;;
+    *SAMSUNGS21FE*|*SMG990*|*GALAXYS21FE*) printf '%s\n' samsung-s21-fe; return 0 ;;
+    *SAMSUNGS9PLUS*|*SMG965*|*GALAXYS9PLUS*) printf '%s\n' samsung-s9-plus; return 0 ;;
+    *SAMSUNGS5NEO*|*SMG903*) printf '%s\n' samsung-s5-neo; return 0 ;;
+    *MIMIX35G*|*XIAOMIMIMIX35G*) printf '%s\n' xiaomi-mi-mix-3-5g; return 0 ;;
+    *MI10TPRO*|*M2007J3SG*|*XIAOMIMI10TPRO*) printf '%s\n' xiaomi-mi-10t-pro; return 0 ;;
+    *EDGE50FUSION*|*MOTOROLAEDGE50FUSION*) printf '%s\n' motorola-edge-50-fusion; return 0 ;;
+    *LGV20*) printf '%s\n' lg-v20; return 0 ;;
+    *IXYDIGITAL50*|*CANONIXYDIGITAL50*) printf '%s\n' canon-ixy-digital-50; return 0 ;;
+    *COOLPIX900*|*NIKONCOOLPIX*) printf '%s\n' nikon-coolpix-p900; return 0 ;;
+    *NIKOND200*) printf '%s\n' nikon-d200; return 0 ;;
+    *70MAIA510*|*70MAI*) printf '%s\n' 70mai-a510; return 0 ;;
+    *CONTOUR2*|*CONTOURPLUS2*|*CONTOUR*) printf '%s\n' contour-plus-2; return 0 ;;
+  esac
+  return 1
+}
+
+scm_gopro_signal() {
+  local blob
+  blob="$(scm_norm_alnum "${SCM_CUR_MAKE} ${SCM_CUR_MODEL} ${SCM_META_DEVICE_MAKE} ${SCM_META_HANDLER} ${SCM_META_COMPRESSOR} ${1:-}")"
+  [[ "$blob" == *GOPRO* ]]
+}
+
+scm_profile_id_from_firmware() {
+  local pref="${SCM_META_FIRMWARE:-}"
+  [[ -n "$pref" ]] || pref="${SCM_META_SOFTWARE:-}"
+  pref="${pref%%.*}"
+  pref="$(scm_norm_alnum "$pref")"
+  case "$pref" in
+    HD4) printf '%s\n' gopro-hero4-silver; return 0 ;;
+    HD6) printf '%s\n' gopro-hero6-black; return 0 ;;
+    HD7) printf '%s\n' gopro-hero7-black; return 0 ;;
+    H21) printf '%s\n' gopro-hero10-black; return 0 ;;
+    H23) printf '%s\n' gopro-hero12-black; return 0 ;;
+    H26) printf '%s\n' gopro-mission1-pro; return 0 ;;
+  esac
+  return 1
+}
+
+scm_set_guess() {
+  SCM_GUESS_ID="$1"
+  SCM_GUESS_SOURCE="$2"
+}
+
+scm_try_guess_text() {
+  local text="$1" src="$2" id
+  [[ -n "$text" ]] || return 1
+  id="$(scm_profile_id_from_text "$text")" || return 1
+  scm_set_guess "$id" "$src"
+  return 0
+}
+
+# Best camera profile for the file just read. Sets SCM_GUESS_ID / SCM_GUESS_SOURCE.
+scm_guess_camera_profile() {
+  local f="$1" base id pref
+  SCM_GUESS_ID=""
+  SCM_GUESS_SOURCE=""
+  base="${f##*/}"
+
+  if [[ -n "${SCM_CUR_MAKE}${SCM_CUR_MODEL}${SCM_CUR_COMMENT}" ]]; then
+    scm_try_guess_text "${SCM_CUR_MAKE} ${SCM_CUR_MODEL} ${SCM_CUR_COMMENT}" \
+      "Make / Model / Comment = $(scm_disp_tag "$SCM_CUR_MAKE") / $(scm_disp_tag "$SCM_CUR_MODEL") / $(scm_disp_tag "$SCM_CUR_COMMENT")" && return 0
+  fi
+  scm_try_guess_text "${SCM_META_DEVICE_MODEL}" "Device Model Name = ${SCM_META_DEVICE_MODEL}" && return 0
+  scm_try_guess_text "${SCM_META_CAMERA_MODEL}" "Camera Model Name = ${SCM_META_CAMERA_MODEL}" && return 0
+  scm_try_guess_text "${SCM_META_ANDROID_MODEL}" "Android Model = ${SCM_META_ANDROID_MODEL}" && return 0
+  scm_try_guess_text "$base" "filename ${base}" && return 0
+
+  if scm_gopro_signal "$base" || [[ "$(scm_norm_alnum "${SCM_META_FIRMWARE}${SCM_META_SOFTWARE}")" =~ ^(HD4|HD6|HD7|H21|H23|H26) ]]; then
+    if id="$(scm_profile_id_from_firmware)"; then
+      pref="${SCM_META_FIRMWARE:-$SCM_META_SOFTWARE}"
+      scm_set_guess "$id" "firmware ${pref%%.*}"
+      return 0
+    fi
+  fi
+
+  if [[ "$base" =~ ^([Nn][Oo]|[Ee][Vv])[0-9]{8}-[0-9]{6}- ]]; then
+    scm_set_guess "70mai-a510" "filename ${base}"
+    return 0
+  fi
+  if [[ "$base" =~ ^[Gg][XxHh][0-9] ]] || [[ "$base" =~ ^[Gg][Pp][Rr]?[0-9] ]] || [[ "$base" =~ ^GOPR[0-9] ]]; then
+    scm_set_guess "gopro" "filename ${base}"
+    return 0
+  fi
+
+  if [[ "$(scm_norm_alnum "${SCM_CUR_MAKE} ${SCM_META_DEVICE_MAKE} ${SCM_META_ANDROID_MAKE}")" == *70MAI* ]]; then
+    scm_set_guess "70mai-a510" "Make = $(scm_disp_tag "${SCM_CUR_MAKE:-$SCM_META_DEVICE_MAKE}")"
+    return 0
+  fi
+  if [[ "$(scm_norm_alnum "${SCM_CUR_MAKE} ${SCM_META_DEVICE_MAKE}")" == *CONTOUR* ]]; then
+    scm_set_guess "contour-plus-2" "Make = $(scm_disp_tag "${SCM_CUR_MAKE:-$SCM_META_DEVICE_MAKE}")"
+    return 0
+  fi
+  if scm_gopro_signal "$base"; then
+    if [[ -n "$SCM_META_HANDLER" ]]; then
+      scm_set_guess "gopro" "Handler Description = ${SCM_META_HANDLER}"
+    else
+      scm_set_guess "gopro" "Make / metadata identifies GoPro"
+    fi
+    return 0
+  fi
+  return 1
+}
+
+declare -gA SCM_C_OK=()
+declare -gA SCM_C_MAKE=()
+declare -gA SCM_C_MODEL=()
+declare -gA SCM_C_COMMENT=()
+declare -gA SCM_C_DEVMAKE=()
+declare -gA SCM_C_DEVMODEL=()
+declare -gA SCM_C_CAMMODEL=()
+declare -gA SCM_C_ANDMAKE=()
+declare -gA SCM_C_ANDMODEL=()
+declare -gA SCM_C_HANDLER=()
+declare -gA SCM_C_COMPRESSOR=()
+declare -gA SCM_C_SOFT=()
+declare -gA SCM_C_FIRM=()
+declare -gA SCM_C_GUESS=()
+declare -gA SCM_C_GUESSSRC=()
+
+scm_cache_store_meta() {
+  local f="$1"
+  SCM_C_OK["$f"]=1
+  SCM_C_MAKE["$f"]="$SCM_CUR_MAKE"
+  SCM_C_MODEL["$f"]="$SCM_CUR_MODEL"
+  SCM_C_COMMENT["$f"]="$SCM_CUR_COMMENT"
+  SCM_C_DEVMAKE["$f"]="$SCM_META_DEVICE_MAKE"
+  SCM_C_DEVMODEL["$f"]="$SCM_META_DEVICE_MODEL"
+  SCM_C_CAMMODEL["$f"]="$SCM_META_CAMERA_MODEL"
+  SCM_C_ANDMAKE["$f"]="$SCM_META_ANDROID_MAKE"
+  SCM_C_ANDMODEL["$f"]="$SCM_META_ANDROID_MODEL"
+  SCM_C_HANDLER["$f"]="$SCM_META_HANDLER"
+  SCM_C_COMPRESSOR["$f"]="$SCM_META_COMPRESSOR"
+  SCM_C_SOFT["$f"]="$SCM_META_SOFTWARE"
+  SCM_C_FIRM["$f"]="$SCM_META_FIRMWARE"
+  SCM_C_GUESS["$f"]="$SCM_GUESS_ID"
+  SCM_C_GUESSSRC["$f"]="$SCM_GUESS_SOURCE"
+}
+
+scm_cache_load_meta() {
+  local f="$1"
+  [[ -n "${SCM_C_OK[$f]+x}" ]] || return 1
+  SCM_CUR_MAKE="${SCM_C_MAKE[$f]}"
+  SCM_CUR_MODEL="${SCM_C_MODEL[$f]}"
+  SCM_CUR_COMMENT="${SCM_C_COMMENT[$f]}"
+  SCM_META_DEVICE_MAKE="${SCM_C_DEVMAKE[$f]}"
+  SCM_META_DEVICE_MODEL="${SCM_C_DEVMODEL[$f]}"
+  SCM_META_CAMERA_MODEL="${SCM_C_CAMMODEL[$f]}"
+  SCM_META_ANDROID_MAKE="${SCM_C_ANDMAKE[$f]}"
+  SCM_META_ANDROID_MODEL="${SCM_C_ANDMODEL[$f]}"
+  SCM_META_HANDLER="${SCM_C_HANDLER[$f]}"
+  SCM_META_COMPRESSOR="${SCM_C_COMPRESSOR[$f]}"
+  SCM_META_SOFTWARE="${SCM_C_SOFT[$f]}"
+  SCM_META_FIRMWARE="${SCM_C_FIRM[$f]}"
+  SCM_GUESS_ID="${SCM_C_GUESS[$f]}"
+  SCM_GUESS_SOURCE="${SCM_C_GUESSSRC[$f]}"
+  return 0
+}
+
+# Sets SCM_CUR_* plus secondary metadata and SCM_GUESS_*. Cached per path.
 scm_read_camera_tags() {
-  local f="$1" exif
+  local f="$1" exif out line left tag val
+  if scm_cache_load_meta "$f"; then
+    return 0
+  fi
   SCM_CUR_MAKE=""
   SCM_CUR_MODEL=""
   SCM_CUR_COMMENT=""
+  SCM_META_DEVICE_MAKE=""
+  SCM_META_DEVICE_MODEL=""
+  SCM_META_CAMERA_MODEL=""
+  SCM_META_ANDROID_MAKE=""
+  SCM_META_ANDROID_MODEL=""
+  SCM_META_HANDLER=""
+  SCM_META_COMPRESSOR=""
+  SCM_META_SOFTWARE=""
+  SCM_META_FIRMWARE=""
+  SCM_GUESS_ID=""
+  SCM_GUESS_SOURCE=""
   exif="$(scm_find_exiftool 2>/dev/null)" || return 1
-  SCM_CUR_MAKE="$("$exif" -api largefilesupport=1 -s3 -Make -- "$f" 2>/dev/null | head -n1 | tr -d '\r')"
-  SCM_CUR_MODEL="$("$exif" -api largefilesupport=1 -s3 -Model -- "$f" 2>/dev/null | head -n1 | tr -d '\r')"
-  SCM_CUR_COMMENT="$("$exif" -api largefilesupport=1 -s3 -Comment -- "$f" 2>/dev/null | head -n1 | tr -d '\r')"
-  # Some files only have QuickTime peers.
-  if [[ -z "$SCM_CUR_MAKE" ]]; then
-    SCM_CUR_MAKE="$("$exif" -api largefilesupport=1 -s3 -QuickTime:Make -- "$f" 2>/dev/null | head -n1 | tr -d '\r')"
-  fi
-  if [[ -z "$SCM_CUR_MODEL" ]]; then
-    SCM_CUR_MODEL="$("$exif" -api largefilesupport=1 -s3 -QuickTime:Model -- "$f" 2>/dev/null | head -n1 | tr -d '\r')"
-  fi
+  out="$("$exif" -api largefilesupport=1 -a -s -G1 \
+    -Make -Model -Comment \
+    -DeviceManufacturer -DeviceModelName \
+    -CameraModelName -AndroidMake -AndroidModel \
+    -HandlerDescription -CompressorID -CompressorName \
+    -Software -FirmwareVersion \
+    -- "$f" 2>/dev/null)" || out=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line//$'\r'/}"
+    [[ "$line" == *:* ]] || continue
+    left="${line%%:*}"
+    val="${line#*:}"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    left="${left%"${left##*[![:space:]]}"}"
+    tag="${left##*[[:space:]]}"
+    [[ -n "$val" ]] || continue
+    case "$tag" in
+      Make)
+        [[ -n "$SCM_CUR_MAKE" ]] || SCM_CUR_MAKE="$val"
+        ;;
+      Model)
+        [[ -n "$SCM_CUR_MODEL" ]] || SCM_CUR_MODEL="$val"
+        ;;
+      Comment)
+        [[ -n "$SCM_CUR_COMMENT" ]] || SCM_CUR_COMMENT="$val"
+        ;;
+      DeviceManufacturer)
+        [[ -n "$SCM_META_DEVICE_MAKE" ]] || SCM_META_DEVICE_MAKE="$val"
+        ;;
+      DeviceModelName)
+        [[ -n "$SCM_META_DEVICE_MODEL" ]] || SCM_META_DEVICE_MODEL="$val"
+        ;;
+      CameraModelName)
+        [[ -n "$SCM_META_CAMERA_MODEL" ]] || SCM_META_CAMERA_MODEL="$val"
+        ;;
+      AndroidMake)
+        [[ -n "$SCM_META_ANDROID_MAKE" ]] || SCM_META_ANDROID_MAKE="$val"
+        ;;
+      AndroidModel)
+        [[ -n "$SCM_META_ANDROID_MODEL" ]] || SCM_META_ANDROID_MODEL="$val"
+        ;;
+      HandlerDescription)
+        if [[ "$val" == *[Gg]o[Pp]ro* ]]; then
+          SCM_META_HANDLER="$val"
+        elif [[ -z "$SCM_META_HANDLER" ]]; then
+          SCM_META_HANDLER="$val"
+        fi
+        ;;
+      CompressorID|CompressorName)
+        if [[ -z "$SCM_META_COMPRESSOR" || "$val" == *[Gg]o[Pp]ro* ]]; then
+          SCM_META_COMPRESSOR="$val"
+        fi
+        ;;
+      Software)
+        [[ -n "$SCM_META_SOFTWARE" ]] || SCM_META_SOFTWARE="$val"
+        ;;
+      FirmwareVersion)
+        [[ -n "$SCM_META_FIRMWARE" ]] || SCM_META_FIRMWARE="$val"
+        ;;
+    esac
+  done <<< "$out"
+  scm_guess_camera_profile "$f" || true
+  scm_cache_store_meta "$f"
   return 0
 }
 
@@ -697,6 +984,7 @@ scm_queue_write() {
   PLAN_COMMENT+=("$4")
   PLAN_HOW+=("$5")
   PLAN_OVERALL+=("${SCM_Q_OVERALL_POS:-}")
+  PLAN_LABEL+=("${SCM_CAMERA_LABEL}")
 }
 
 scm_clear_plans() {
@@ -706,13 +994,14 @@ scm_clear_plans() {
   PLAN_COMMENT=()
   PLAN_HOW=()
   PLAN_OVERALL=()
+  PLAN_LABEL=()
 }
 
 scm_do_tag_write() {
-  local f="$1" make="$2" model="$3" comment="$4" how="$5"
+  local f="$1" make="$2" model="$3" comment="$4" how="$5" label="${6:-$SCM_CAMERA_LABEL}"
   if scm_apply_camera_tags "$f" "$make" "$model" "$comment"; then
     TAGGED=$((TAGGED + 1))
-    echo "$(scm_ts) Tagged as ${SCM_CAMERA_LABEL} (${how}): ${f##*/}"
+    echo "$(scm_ts) Tagged as ${label} (${how}): ${f##*/}"
     return 0
   fi
   FAILED=$((FAILED + 1))
@@ -748,7 +1037,7 @@ scm_apply_plans() {
     SCM_APPLY_INDEX=$((i + 1))
     SCM_APPLY_OVERALL_POS="${PLAN_OVERALL[i]:-}"
     scm_do_tag_write \
-      "${PLAN_PATHS[i]}" "${PLAN_MAKE[i]}" "${PLAN_MODEL[i]}" "${PLAN_COMMENT[i]}" "${PLAN_HOW[i]}"
+      "${PLAN_PATHS[i]}" "${PLAN_MAKE[i]}" "${PLAN_MODEL[i]}" "${PLAN_COMMENT[i]}" "${PLAN_HOW[i]}" "${PLAN_LABEL[i]:-}"
   done
   SCM_APPLY_INDEX=""
   SCM_APPLY_TOTAL=""
@@ -882,6 +1171,71 @@ scm_profile_menu_key() {
   printf '%02d' "$1"
 }
 
+scm_profile_menu_key_for_id() {
+  local want="$1" n=0 row
+  for row in "${SCM_PROFILE_ROWS[@]}"; do
+    n=$((n + 1))
+    if [[ "${row%%|*}" == "$want" ]]; then
+      scm_profile_menu_key "$n"
+      return 0
+    fi
+  done
+  return 1
+}
+
+scm_guess_label() {
+  local id="${1:-$SCM_GUESS_ID}" row
+  [[ -n "$id" ]] || { printf '%s\n' "none"; return 0; }
+  for row in "${SCM_PROFILE_ROWS[@]}"; do
+    if [[ "${row%%|*}" == "$id" ]]; then
+      row="${row#*|}"
+      printf '%s\n' "${row%%|*}"
+      return 0
+    fi
+  done
+  printf '%s\n' "$id"
+}
+
+scm_apply_remembered_guess_profile() {
+  if [[ "${SAME_GUESS_PROFILE}" == custom ]]; then
+    SCM_CUSTOM_MAKE="$SAME_GUESS_CUSTOM_MAKE"
+    SCM_CUSTOM_MODEL="$SAME_GUESS_CUSTOM_MODEL"
+    scm_set_profile_from_id custom
+    return $?
+  fi
+  scm_set_profile_from_id "$SAME_GUESS_PROFILE"
+}
+
+scm_remember_guess_profile() {
+  SAME_GUESS_ACTIVE=1
+  SAME_GUESS_KEY="${SCM_GUESS_ID}"
+  if [[ "${SCM_CAMERA_LABEL}" == custom* ]]; then
+    SAME_GUESS_PROFILE=custom
+    SAME_GUESS_CUSTOM_MAKE="$SCM_WANT_MAKE"
+    SAME_GUESS_CUSTOM_MODEL="$SCM_WANT_MODEL"
+  else
+    SAME_GUESS_PROFILE=""
+    local row
+    for row in "${SCM_PROFILE_ROWS[@]}"; do
+      if [[ "${row#*|}" == "${SCM_CAMERA_LABEL}|"* ]]; then
+        SAME_GUESS_PROFILE="${row%%|*}"
+        break
+      fi
+    done
+    if [[ -z "$SAME_GUESS_PROFILE" ]]; then
+      # Label may not include the trailing fields; match by Make/Model/Comment.
+      local pid label make model comment
+      for row in "${SCM_PROFILE_ROWS[@]}"; do
+        IFS='|' read -r pid label make model comment <<< "$row"
+        if [[ "$make" == "$SCM_WANT_MAKE" && "$model" == "$SCM_WANT_MODEL" ]]; then
+          SAME_GUESS_PROFILE="$pid"
+          break
+        fi
+      done
+    fi
+  fi
+}
+
 scm_ask_custom_make_model() {
   local make model
   if (( ! script_is_run_interactively )); then
@@ -909,9 +1263,8 @@ scm_ask_custom_make_model() {
   return 0
 }
 
+# --camera / --make --model force one profile. Otherwise profiles are chosen per file.
 scm_choose_camera_profile() {
-  local choice row pid label
-  local -a menu_items=()
   if [[ -n "${CAMERA_CLI:-}" ]]; then
     if [[ "$(scm_normalize_camera_id "$CAMERA_CLI")" == custom ]]; then
       if [[ -z "${SCM_CUSTOM_MAKE:-}" || -z "${SCM_CUSTOM_MODEL:-}" ]]; then
@@ -922,65 +1275,183 @@ scm_choose_camera_profile() {
       echo "$(scm_ts) Unknown --camera: ${CAMERA_CLI}" >&2
       return 1
     }
+    SCM_FORCE_CAMERA=1
     return 0
   fi
   if [[ -n "${SCM_CUSTOM_MAKE:-}" && -n "${SCM_CUSTOM_MODEL:-}" ]]; then
     scm_set_profile_from_id custom || return 1
+    SCM_FORCE_CAMERA=1
     return 0
   fi
-  if (( DO_YES )) || (( ! script_is_run_interactively )); then
-    echo "$(scm_ts) -y / non-interactive requires --camera PROFILE (or --make and --model)." >&2
-    return 1
+  SCM_FORCE_CAMERA=0
+  SCM_CAMERA_LABEL="per file"
+  return 0
+}
+
+scm_print_guess_lines() {
+  local glabel
+  if (( SCM_FORCE_CAMERA )); then
+    return 0
   fi
-  echo
-  echo "  Camera profile (written as Make / Model / Comment):"
-  echo "  (no default — choose explicitly)"
-  echo
-  if declare -F script_print_question >/dev/null 2>&1; then
-    script_print_question "Choose camera profile:"
+  if [[ -n "${SCM_GUESS_ID}" ]]; then
+    glabel="$(scm_guess_label "$SCM_GUESS_ID")"
+    echo "  Guess: ${glabel}"
+    echo "  From: ${SCM_GUESS_SOURCE}"
   else
-    echo "Choose camera profile:"
+    echo "  Guess: none"
+    echo "  From: no Make/Model/Comment match, and no camera name in metadata or filename"
+  fi
+}
+
+# Choose the profile for this file. Return 0 chosen, 2 quit, 3 begin apply, 4 skip.
+# auto=1 uses the guess / same-guess / --camera without asking.
+scm_resolve_profile_for_file() {
+  local f="$1" auto="${2:-0}"
+  local choice row label def="" n keys
+  local -a menu_items=()
+
+  if (( SCM_FORCE_CAMERA )); then
+    scm_set_profile_from_id "${CAMERA_CLI:-custom}" || return 1
+    return 0
+  fi
+
+  if (( SAME_GUESS_ACTIVE )) && [[ -n "${SCM_GUESS_ID}" && "${SCM_GUESS_ID}" == "${SAME_GUESS_KEY}" ]]; then
+    scm_apply_remembered_guess_profile || return 1
+    scm_print_processing "$f"
+    echo "  Current Make / Model / Comment: $(scm_disp_tag "$SCM_CUR_MAKE") / $(scm_disp_tag "$SCM_CUR_MODEL") / $(scm_disp_tag "$SCM_CUR_COMMENT")"
+    scm_print_guess_lines
+    SCM_PROFILE_SAME_GUESS=1
+    SCM_TAG_PLAN_NO_BANNER=1
+    return 0
+  fi
+
+  if (( auto )); then
+    if [[ -n "${SCM_GUESS_ID}" ]]; then
+      scm_set_profile_from_id "$SCM_GUESS_ID" || return 1
+      return 0
+    fi
+    return 4
+  fi
+
+  scm_print_processing "$f"
+  echo "  Current Make / Model / Comment: $(scm_disp_tag "$SCM_CUR_MAKE") / $(scm_disp_tag "$SCM_CUR_MODEL") / $(scm_disp_tag "$SCM_CUR_COMMENT")"
+  scm_print_guess_lines
+  SCM_TAG_PLAN_NO_BANNER=1
+  echo
+  if [[ -n "${SCM_GUESS_ID}" ]]; then
+    def="$(scm_profile_menu_key_for_id "$SCM_GUESS_ID" || true)"
+  fi
+  if declare -F script_print_question >/dev/null 2>&1; then
+    script_print_question "Camera profile for this file (question ${SCM_Q_BATCH_POS}/${SCM_Q_BATCH_TOTAL}):"
+  else
+    echo "Camera profile for this file (question ${SCM_Q_BATCH_POS}/${SCM_Q_BATCH_TOTAL}):"
   fi
   echo
+
   while true; do
+    menu_items=()
+    n=0
+    for row in "${SCM_PROFILE_ROWS[@]}"; do
+      n=$((n + 1))
+      label="${row#*|}"
+      label="${label%%|*}"
+      menu_items+=("$(scm_profile_menu_key "$n")|${label}")
+    done
+    menu_items+=("$(scm_profile_menu_key $((n + 1)))|Custom Make / Model")
+    if [[ -n "${SCM_GUESS_ID}" ]]; then
+      menu_items+=("s|Same guess: use this profile for later files with the same guess")
+    fi
+    menu_items+=(
+      "b|Begin apply now — write answers so far; ask remaining files later"
+      "z|Change batch size (currently ${BATCH_SIZE})"
+      "n|Skip this file"
+      "q|Quit"
+    )
     if declare -F script_arrow_menu >/dev/null 2>&1; then
-      menu_items=()
-      local n=0
-      for row in "${SCM_PROFILE_ROWS[@]}"; do
-        n=$((n + 1))
-        label="${row#*|}"
-        label="${label%%|*}"
-        menu_items+=("$(scm_profile_menu_key "$n")|${label}")
-      done
-      menu_items+=("$(scm_profile_menu_key $((n + 1)))|Custom Make / Model" "q|Quit")
-      scm_arrow_menu "" "${menu_items[@]}"
-      if [[ -z "${REPLY:-}" ]]; then
-        echo "$(scm_ts) Choose a number from the list, or q."
-        continue
-      fi
+      scm_arrow_menu "$def" "${menu_items[@]}"
     else
-      local n=0
-      for row in "${SCM_PROFILE_ROWS[@]}"; do
-        n=$((n + 1))
-        label="${row#*|}"
-        label="${label%%|*}"
-        echo "  [$(scm_profile_menu_key "$n")] ${label}"
+      local item mk mlabel
+      for item in "${menu_items[@]}"; do
+        mk="${item%%|*}"
+        mlabel="${item#*|}"
+        echo "  [${mk}] ${mlabel}"
       done
-      echo "  [$(scm_profile_menu_key $((n + 1)))] Custom Make / Model"
-      echo "  [q] Quit"
       echo
-      printf '%s Camera number (no default): ' "$(scm_ts)"
+      if [[ -n "$def" ]]; then
+        printf '%s Camera profile [%s]: ' "$(scm_ts)" "$def"
+      else
+        printf '%s Camera number (no default): ' "$(scm_ts)"
+      fi
       scm_prompt_wait_begin
       read -r REPLY || REPLY=""
       scm_prompt_wait_end
-      if [[ -z "${REPLY:-}" ]]; then
-        echo "$(scm_ts) Choose a number from the list, or q."
-        continue
+      if [[ -z "${REPLY:-}" && -n "$def" ]]; then
+        REPLY="$def"
       fi
     fi
+    if [[ -z "${REPLY:-}" ]]; then
+      echo "$(scm_ts) Choose a profile number, or q."
+      continue
+    fi
     choice="$(scm_choice "$REPLY")"
+    case "$choice" in
+      s)
+        if [[ -z "${SCM_GUESS_ID}" ]]; then
+          echo "$(scm_ts) [s] needs a guess for this file."
+          continue
+        fi
+        # Use the highlighted profile when the arrow menu left one; else the guess.
+        if [[ -n "${SCRIPT_ARROW_MENU_LAST_KEY:-}" ]] \
+          && choice="$(scm_profile_id_from_choice "$(scm_choice "$SCRIPT_ARROW_MENU_LAST_KEY")")" \
+          && [[ "$choice" != q ]]; then
+          :
+        else
+          choice="$SCM_GUESS_ID"
+        fi
+        if [[ "$choice" == custom ]]; then
+          scm_ask_custom_make_model || continue
+          scm_set_profile_from_id custom || continue
+        else
+          scm_set_profile_from_id "$choice" || {
+            scm_set_profile_from_id "$SCM_GUESS_ID" || continue
+          }
+        fi
+        scm_print_selected "s = Same guess: use ${SCM_CAMERA_LABEL} for later files with the same guess"
+        scm_remember_guess_profile
+        echo "$(scm_ts) Later files guessed as $(scm_guess_label "$SCM_GUESS_ID") will use ${SCM_CAMERA_LABEL}."
+        return 0
+        ;;
+      b)
+        if (( ${#PLAN_PATHS[@]} == 0 )); then
+          echo "$(scm_ts) Nothing queued yet — answer at least one file (or Skip), then [b]."
+          continue
+        fi
+        scm_print_selected "b = Begin apply now (answers so far)"
+        echo "$(scm_ts) Stopping decide early — will apply ${#PLAN_PATHS[@]} queued write(s); this file and later ones stay for the next decide round."
+        return 3
+        ;;
+      z)
+        scm_print_selected "z = Change batch size"
+        scm_prompt_change_batch_size
+        if (( SCM_BATCH_SIZE_QUIT )); then
+          scm_print_selected "q = Quit"
+          echo "$(scm_ts) Quit — abandoning ${#PLAN_PATHS[@]} pending write(s) in this batch."
+          scm_clear_plans
+          return 2
+        fi
+        continue
+        ;;
+      n)
+        scm_print_selected "n = Skip this file"
+        return 4
+        ;;
+      q)
+        scm_print_selected "q = Quit"
+        return 2
+        ;;
+    esac
     if ! choice="$(scm_profile_id_from_choice "$choice")"; then
-      echo "$(scm_ts) Unknown choice: ${REPLY}. Use a number from the list, or q."
+      echo "$(scm_ts) Unknown choice: ${REPLY}. Use a number from the list, s, n, or q."
       continue
     fi
     case "$choice" in
@@ -989,10 +1460,6 @@ scm_choose_camera_profile() {
         scm_ask_custom_make_model || continue
         scm_set_profile_from_id custom || continue
         return 0
-        ;;
-      q)
-        scm_print_selected "q = Quit"
-        return 2
         ;;
       *)
         scm_set_profile_from_id "$choice" || continue
@@ -1005,8 +1472,19 @@ scm_choose_camera_profile() {
 
 scm_print_tag_plan() {
   local f="$1"
-  scm_print_processing "$f"
-  echo "  Camera profile: ${SCM_CAMERA_LABEL}"
+  if (( ! SCM_TAG_PLAN_NO_BANNER )); then
+    scm_print_processing "$f"
+  fi
+  SCM_TAG_PLAN_NO_BANNER=0
+  if (( SCM_PROFILE_SAME_GUESS )); then
+    echo "  Camera profile: ${SCM_CAMERA_LABEL} (same guess as above)"
+    SCM_PROFILE_SAME_GUESS=0
+  else
+    echo "  Camera profile: ${SCM_CAMERA_LABEL}"
+  fi
+  if (( ! SCM_FORCE_CAMERA )); then
+    scm_print_guess_lines
+  fi
   echo
   printf '  %-10s %-24s %s\n' "" "Current" "Proposed"
   printf '  %-10s %-24s %s\n' "Make" "$(scm_disp_tag "$SCM_CUR_MAKE")" "$SCM_WANT_MAKE"
@@ -1017,7 +1495,7 @@ scm_print_tag_plan() {
 # Decide only (queue writes). Return 2 = quit (abandon current batch plans).
 scm_decide_file() {
   local f="$1"
-  local def=y keys has_existing=0
+  local def=y keys has_existing=0 auto=0 rc
 
   scm_read_camera_tags "$f" || {
     scm_print_decide_slot "could not read tags: ${f##*/}"
@@ -1025,6 +1503,58 @@ scm_decide_file() {
     FAILED=$((FAILED + 1))
     return 0
   }
+
+  scm_tags_any_filled && has_existing=1
+
+  # Keep-existing rest-of-run does not need a profile for files that already have tags.
+  if (( ALWAYS_KEEP_EXISTING )) && (( has_existing )); then
+    KEPT=$((KEPT + 1))
+    scm_print_decide_slot "kept existing (no prompt): ${f##*/}"
+    echo "$(scm_ts) Kept existing tags (for the rest of this run): ${f##*/}"
+    return 0
+  fi
+
+  auto=0
+  if (( DO_YES )) || (( ! script_is_run_interactively )); then
+    auto=1
+  elif (( ALWAYS_APPLY )); then
+    auto=1
+  elif (( ALWAYS_KEEP_EXISTING )); then
+    auto=1
+  elif (( ALWAYS_APPLY_EMPTY )) && (( ! has_existing )); then
+    auto=1
+  elif (( ALWAYS_SAME_CURRENT )) && scm_tags_match_same_current; then
+    auto=1
+  fi
+
+  SCM_TAG_PLAN_NO_BANNER=0
+  SCM_PROFILE_SAME_GUESS=0
+  scm_resolve_profile_for_file "$f" "$auto"
+  rc=$?
+  if (( rc == 2 )); then
+    echo "$(scm_ts) Quit — abandoning ${#PLAN_PATHS[@]} pending write(s) in this batch."
+    scm_clear_plans
+    return 2
+  fi
+  if (( rc == 3 )); then
+    return 3
+  fi
+  if (( rc == 4 )); then
+    if (( auto )); then
+      SKIPPED=$((SKIPPED + 1))
+      scm_print_decide_slot "no camera guess (skipped): ${f##*/}"
+      echo "$(scm_ts) Skipped (no camera guess): ${f##*/}"
+    else
+      SKIPPED=$((SKIPPED + 1))
+      echo "$(scm_ts) Skipped: ${f##*/}"
+    fi
+    return 0
+  fi
+  if (( rc != 0 )); then
+    FAILED=$((FAILED + 1))
+    echo "$(scm_ts) Could not set camera profile: ${f}" >&2
+    return 0
+  fi
 
   if scm_tags_match_wanted "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT"; then
     ALREADY=$((ALREADY + 1))
@@ -1166,6 +1696,12 @@ scm_decide_file() {
       z)
         scm_print_selected "z = Change batch size"
         scm_prompt_change_batch_size
+        if (( SCM_BATCH_SIZE_QUIT )); then
+          scm_print_selected "q = Quit"
+          echo "$(scm_ts) Quit — abandoning ${#PLAN_PATHS[@]} pending write(s) in this batch."
+          scm_clear_plans
+          return 2
+        fi
         local _zi _zitem
         for _zi in "${!menu_opts[@]}"; do
           _zitem="${menu_opts[_zi]}"
@@ -1347,14 +1883,19 @@ scm_prescan_progress_line() {
   SCM_PROGRESS_ACTIVE=1
 }
 
-# After profile is known: count already-tagged; keep only files that still need a decision.
+# Count already-tagged; keep only files that still need a decision.
+# With --camera, match that profile. Otherwise match the guessed profile.
 # Unreadable tags stay actionable so decide can report FAILED. Sets ACTIONABLE / ACTIONABLE_COUNT.
 scm_prescan_actionable() {
-  local f i n=${#FILES[@]} done
+  local f i n=${#FILES[@]} done match_label
   ACTIONABLE=()
   ALREADY=0
   echo
-  echo "$(scm_ts) Pre-scan: checking ${n} video file(s) against ${SCM_CAMERA_LABEL}…"
+  if (( SCM_FORCE_CAMERA )); then
+    echo "$(scm_ts) Pre-scan: checking ${n} video file(s) against ${SCM_CAMERA_LABEL}…"
+  else
+    echo "$(scm_ts) Pre-scan: reading tags and guessing a camera profile for ${n} video file(s)…"
+  fi
   for (( i = 0; i < n; i++ )); do
     f="${FILES[i]}"
     done=$((i + 1))
@@ -1367,10 +1908,20 @@ scm_prescan_actionable() {
       ACTIONABLE+=("$f")
       continue
     fi
-    if scm_tags_match_wanted "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT"; then
+    match_label=""
+    if (( SCM_FORCE_CAMERA )); then
+      if scm_tags_match_wanted "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT"; then
+        match_label="$SCM_CAMERA_LABEL"
+      fi
+    elif [[ -n "${SCM_GUESS_ID}" ]] && scm_set_profile_from_id "$SCM_GUESS_ID"; then
+      if scm_tags_match_wanted "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT"; then
+        match_label="$SCM_CAMERA_LABEL"
+      fi
+    fi
+    if [[ -n "$match_label" ]]; then
       ALREADY=$((ALREADY + 1))
       if (( VERBOSE )); then
-        echo "$(scm_ts) Already tagged (${SCM_CAMERA_LABEL}): ${f##*/}"
+        echo "$(scm_ts) Already tagged (${match_label}): ${f##*/}"
         printf '  %-10s %s\n' "Make" "$(scm_disp_tag "$SCM_CUR_MAKE")"
         printf '  %-10s %s\n' "Model" "$(scm_disp_tag "$SCM_CUR_MODEL")"
         printf '  %-10s %s\n' "Comment" "$(scm_disp_tag "$SCM_CUR_COMMENT")"
@@ -1378,9 +1929,22 @@ scm_prescan_actionable() {
       continue
     fi
     ACTIONABLE+=("$f")
+    if (( VERBOSE )) && (( ! SCM_FORCE_CAMERA )); then
+      if [[ -n "${SCM_GUESS_ID}" ]]; then
+        echo "$(scm_ts) Guess $(scm_guess_label "$SCM_GUESS_ID") (${SCM_GUESS_SOURCE}): ${f##*/}"
+      else
+        echo "$(scm_ts) Guess none: ${f##*/}"
+      fi
+    fi
   done
   scm_progress_end
   ACTIONABLE_COUNT=${#ACTIONABLE[@]}
+  if (( ! SCM_FORCE_CAMERA )); then
+    SCM_CAMERA_LABEL="per file"
+    SCM_WANT_MAKE=""
+    SCM_WANT_MODEL=""
+    SCM_WANT_COMMENT=""
+  fi
   echo "$(scm_ts) Pre-scan done: ${ALREADY} already tagged, ${ACTIONABLE_COUNT} need a decision (of ${SCANNED} scanned)."
 }
 
@@ -1419,7 +1983,7 @@ scm_ask_batch_size() {
   else
     echo "  Suggested batch size: ${def} (of ${n}). Decide first, then write, then next batch."
   fi
-  echo "  Enter how many files to decide before applying writes."
+  echo "  Enter how many files to decide before applying writes, or q to quit."
   while true; do
     printf '%s Batch size [%s]: ' "$(scm_ts)" "$def"
     scm_prompt_wait_begin
@@ -1431,11 +1995,17 @@ scm_ask_batch_size() {
       BATCH_SIZE="$def"
       break
     fi
+    if [[ "${input,,}" == q ]]; then
+      scm_print_selected "q = Quit"
+      echo "$(scm_ts) Quit."
+      scm_print_summary
+      exit 0
+    fi
     if [[ "$input" =~ ^[1-9][0-9]*$ ]]; then
       BATCH_SIZE="$input"
       break
     fi
-    echo "$(scm_ts) Enter a positive integer (or press Enter for ${def})."
+    echo "$(scm_ts) Enter a positive integer, q to quit, or press Enter for ${def}."
   done
   scm_print_selected "batch size ${BATCH_SIZE}"
 }
@@ -1456,6 +2026,7 @@ scm_refresh_batch_question_totals() {
 # Prompt for a new BATCH_SIZE during a per-file question. Caller continues the same prompt.
 scm_prompt_change_batch_size() {
   local def input rem start
+  SCM_BATCH_SIZE_QUIT=0
   start=$(( SCM_Q_OVERALL_POS - SCM_Q_BATCH_POS + 1 ))
   rem=$(( SCM_Q_OVERALL_TOTAL - start + 1 ))
   def="$BATCH_SIZE"
@@ -1464,6 +2035,7 @@ scm_prompt_change_batch_size() {
   echo "$(scm_ts) Current batch size: ${BATCH_SIZE}"
   echo "  Files from the start of this batch to the end of the run: ${rem}"
   echo "  Larger → keep deciding in this round. Smaller → apply sooner (after this file if you are already past the new size)."
+  echo "  Enter a new batch size, or q to quit."
   while true; do
     printf '%s New batch size [%s]: ' "$(scm_ts)" "$def"
     scm_prompt_wait_begin
@@ -1475,11 +2047,15 @@ scm_prompt_change_batch_size() {
       BATCH_SIZE="$def"
       break
     fi
+    if [[ "${input,,}" == q ]]; then
+      SCM_BATCH_SIZE_QUIT=1
+      return 0
+    fi
     if [[ "$input" =~ ^[1-9][0-9]*$ ]]; then
       BATCH_SIZE="$input"
       break
     fi
-    echo "$(scm_ts) Enter a positive integer (or press Enter for ${def})."
+    echo "$(scm_ts) Enter a positive integer, q to quit, or press Enter for ${def}."
   done
   scm_print_selected "batch size ${BATCH_SIZE}"
   scm_refresh_batch_question_totals
@@ -1507,8 +2083,12 @@ scm_print_summary() {
     printf '  %-22s %s\n' "Script:" "$(script_live_basename 2>/dev/null || basename -- "$0")"
     printf '  %-22s %s\n' "Version:" "${SCRIPT_VERSION_NUMBER:-unknown}"
   fi
-  printf '  %-22s %s\n' "Camera profile:" "${SCM_CAMERA_LABEL:-n/a}"
-  printf '  %-22s %s\n' "Make / Model:" "${SCM_WANT_MAKE:-?} / ${SCM_WANT_MODEL:-?}"
+  if (( SCM_FORCE_CAMERA )); then
+    printf '  %-22s %s\n' "Camera profile:" "${SCM_CAMERA_LABEL:-n/a}"
+    printf '  %-22s %s\n' "Make / Model:" "${SCM_WANT_MAKE:-?} / ${SCM_WANT_MODEL:-?}"
+  else
+    printf '  %-22s %s\n' "Camera profile:" "per file (guess as default)"
+  fi
   printf '  %-22s %s\n' "Videos scanned:" "$SCANNED"
   printf '  %-22s %s\n' "Batch size:" "${BATCH_SIZE:-n/a}"
   printf '  %-22s %s\n' "Already matching:" "$ALREADY"
@@ -1543,6 +2123,17 @@ ALWAYS_SAME_CURRENT=0
 SAME_CUR_MAKE=""
 SAME_CUR_MODEL=""
 SAME_CUR_COMMENT=""
+SAME_GUESS_ACTIVE=0
+SAME_GUESS_KEY=""
+SAME_GUESS_PROFILE=""
+SAME_GUESS_CUSTOM_MAKE=""
+SAME_GUESS_CUSTOM_MODEL=""
+SCM_FORCE_CAMERA=0
+SCM_TAG_PLAN_NO_BANNER=0
+SCM_PROFILE_SAME_GUESS=0
+SCM_BATCH_SIZE_QUIT=0
+SCM_GUESS_ID=""
+SCM_GUESS_SOURCE=""
 BATCH_SIZE=0
 BATCH_SIZE_CLI=""
 CAMERA_CLI=""
@@ -1576,6 +2167,7 @@ PLAN_MODEL=()
 PLAN_COMMENT=()
 PLAN_HOW=()
 PLAN_OVERALL=()
+PLAN_LABEL=()
 FILES=()
 POSITIONALS=()
 
@@ -1759,7 +2351,11 @@ if (( rc != 0 )); then
 fi
 
 echo
-echo "$(scm_ts) Camera: ${SCM_CAMERA_LABEL}  (Make=${SCM_WANT_MAKE} Model=${SCM_WANT_MODEL})"
+if (( SCM_FORCE_CAMERA )); then
+  echo "$(scm_ts) Camera: ${SCM_CAMERA_LABEL}  (Make=${SCM_WANT_MAKE} Model=${SCM_WANT_MODEL})"
+else
+  echo "$(scm_ts) Camera: per file — best guess is the default; Enter accepts it."
+fi
 scm_prescan_actionable
 scm_ask_batch_size
 
