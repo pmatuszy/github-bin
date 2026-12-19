@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.200112 - script_arrow_menu: two-char keys (t4), optional ? return, start highlight
 # v. 20261209.171902 - script_arrow_menu: restore TTY on Ctrl-C; redraw by real line count (multi-line labels)
 # v. 20261206.173936 - optional boxes/figlet: detect a tty before the install prompt; no error box when skipped
 # v. 20261120.090500 - script_resolve_tool_bin; SCRIPT_CURL_BIN / SCRIPT_DF_BIN (known path, else type -P)
@@ -24,6 +25,9 @@
 # v. 20260716.173600 - print_version_banner uses CALLER_SCRIPT version fields
 # v. 20260716.163300 - versioning v. YYYYMMDD.HH24MISS; parse first # v. YYYYMMDD.HHMMSS line
 
+# 2026.12.19 - v. 1.74.200112 - script_arrow_menu: listed keys may be longer than one character
+#                        (av.sh tags a1/t4/…); SCRIPT_ARROW_MENU_RETURN_KEYS (e.g. ?) returns
+#                        without selecting; SCRIPT_ARROW_MENU_START_KEY restores the highlight.
 # 2026.12.09 - v. 1.73.171902 - script_arrow_menu: trap INT/TERM/EXIT to restore stty + cursor
 #                        after Ctrl-C; redraw uses measured visual rows (embedded newlines and
 #                        terminal wrap) plus clear-to-end so multi-line Yes/No labels do not spam.
@@ -719,8 +723,11 @@ script_printf_prompt() {
 # Shared Up/Down arrow menu for interactive audio / media / video scripts.
 # Usage: script_arrow_menu DEFAULT_KEY "key|label" "key|label" ...
 # Sets REPLY to the chosen key (lowercase). Up/Down move; Enter or Space accepts;
-# pressing a listed key accepts immediately. Digits 1/2 map to y/n when those
-# keys are options and 1/2 are not. Non-TTY: static list + one-key read.
+# pressing a listed key accepts immediately (keys may be longer than one character).
+# Digits 1/2 map to y/n when those keys are options and 1/2 are not.
+# SCRIPT_ARROW_MENU_START_KEY highlights that row without marking it default.
+# SCRIPT_ARROW_MENU_RETURN_KEYS (e.g. "?") returns that key in REPLY and leaves
+# SCRIPT_ARROW_MENU_LAST_KEY as the highlighted option. Non-TTY: static list + one-key read.
 #######################################################################################
 SCRIPT_ARROW_STTY=""
 
@@ -799,6 +806,17 @@ script_arrow_menu_has_key() {
   return 1
 }
 
+# True when KEY is listed in SCRIPT_ARROW_MENU_RETURN_KEYS (space-separated).
+script_arrow_menu_is_return_key() {
+  local want="$1" k
+  want="$(script_arrow_choice "$want")"
+  [[ -n "$want" ]] || return 1
+  for k in ${SCRIPT_ARROW_MENU_RETURN_KEYS:-}; do
+    [[ "$(script_arrow_choice "$k")" == "$want" ]] && return 0
+  done
+  return 1
+}
+
 # $1 = default key (may be empty = no default; Enter still accepts highlight).
 # Remaining: "key|label" options.
 script_arrow_menu() {
@@ -829,6 +847,17 @@ script_arrow_menu() {
       fi
     done
   fi
+  if [[ -n "${SCRIPT_ARROW_MENU_START_KEY:-}" ]]; then
+    local start_key
+    start_key="$(script_arrow_choice "$SCRIPT_ARROW_MENU_START_KEY")"
+    for (( i = 0; i < n; i++ )); do
+      if [[ "$(script_arrow_choice "${keys[i]}")" == "$start_key" ]]; then
+        idx=$i
+        break
+      fi
+    done
+  fi
+  SCRIPT_ARROW_MENU_LAST_KEY="$(script_arrow_choice "${keys[idx]}")"
 
   for (( i = 0; i < n; i++ )); do
     case "$(script_arrow_choice "${keys[i]}")" in
@@ -968,10 +997,38 @@ script_arrow_menu() {
   script_arrow_flush_stdin
   script_arrow_menu_draw
 
+  local typed="" exact=0 longer=0 match_i=-1 k=""
   while (( ! accepted )); do
     byte=""
-    IFS= read -r -n 1 byte || byte=""
+    if [[ -n "$typed" ]]; then
+      # Incomplete multi-char tag (e.g. "t" of "t4"): wait briefly for the rest.
+      IFS= read -r -t 0.9 -n 1 byte || byte=""
+      if [[ -z "$byte" ]]; then
+        exact=0
+        match_i=-1
+        for (( i = 0; i < n; i++ )); do
+          if [[ "$(script_arrow_choice "${keys[i]}")" == "$typed" ]]; then
+            exact=1
+            match_i=$i
+            break
+          fi
+        done
+        if (( exact )); then
+          idx=$match_i
+          REPLY="$typed"
+          SCRIPT_ARROW_MENU_LAST_KEY="$typed"
+          accepted=1
+          script_arrow_menu_redraw
+          break
+        fi
+        typed=""
+        continue
+      fi
+    else
+      IFS= read -r -n 1 byte || byte=""
+    fi
     if [[ "$byte" == $'\033' ]]; then
+      typed=""
       c2=""
       c3=""
       IFS= read -r -t 0.05 -n 1 c2 || c2=""
@@ -982,6 +1039,7 @@ script_arrow_menu() {
             if (( idx > 0 )); then
               idx=$((idx - 1))
             fi
+            SCRIPT_ARROW_MENU_LAST_KEY="$(script_arrow_choice "${keys[idx]}")"
             script_arrow_menu_redraw
             continue
             ;;
@@ -989,6 +1047,7 @@ script_arrow_menu() {
             if (( idx < n - 1 )); then
               idx=$((idx + 1))
             fi
+            SCRIPT_ARROW_MENU_LAST_KEY="$(script_arrow_choice "${keys[idx]}")"
             script_arrow_menu_redraw
             continue
             ;;
@@ -1000,27 +1059,51 @@ script_arrow_menu() {
     # Enter, Space, or empty (timeout) accept the highlighted row.
     if [[ -z "$byte" || "$byte" == $'\n' || "$byte" == $'\r' || "$byte" == ' ' ]]; then
       REPLY="$(script_arrow_choice "${keys[idx]}")"
+      SCRIPT_ARROW_MENU_LAST_KEY="$REPLY"
       accepted=1
       break
     fi
 
     ch="$(script_arrow_choice "$byte")"
-    if (( has_y && has_n && ! has_1 && ! has_2 )); then
+    if [[ -z "$typed" ]] && (( has_y && has_n && ! has_1 && ! has_2 )); then
       case "$ch" in
         1) ch=y ;;
         2) ch=n ;;
       esac
     fi
 
+    if [[ -z "$typed" ]] && script_arrow_menu_is_return_key "$ch"; then
+      REPLY="$ch"
+      SCRIPT_ARROW_MENU_LAST_KEY="$(script_arrow_choice "${keys[idx]}")"
+      accepted=1
+      break
+    fi
+
+    typed+="$ch"
+    exact=0
+    longer=0
+    match_i=-1
     for (( i = 0; i < n; i++ )); do
-      if [[ "$(script_arrow_choice "${keys[i]}")" == "$ch" ]]; then
-        idx=$i
-        REPLY="$ch"
-        accepted=1
-        script_arrow_menu_redraw
-        break
+      k="$(script_arrow_choice "${keys[i]}")"
+      if [[ "$k" == "$typed" ]]; then
+        exact=1
+        match_i=$i
+      elif [[ "$k" == "$typed"* ]]; then
+        longer=1
       fi
     done
+    if (( exact && ! longer )); then
+      idx=$match_i
+      REPLY="$typed"
+      SCRIPT_ARROW_MENU_LAST_KEY="$typed"
+      accepted=1
+      script_arrow_menu_redraw
+      break
+    fi
+    if (( exact || longer )); then
+      continue
+    fi
+    typed=""
   done
 
   trap - EXIT INT TERM

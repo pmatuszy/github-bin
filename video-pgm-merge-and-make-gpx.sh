@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.200112 - ask to install mp4_merge when it is missing, even if ffmpeg can merge time-chain groups
 # v. 20261219.193833 - user-facing time-chain / gap-review labels instead of Contour chain and suspect
 # v. 20261211.100607 - progress while checking orphan merges and building the 70mai journey table after the plan
 # v. 20261211.095704 - 70mai: offer delete of leftover NO*/EV* under existing merges; do not chain when end→start hole ≥5s
@@ -188,6 +189,8 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.19 - v. 0.15.186 - When mp4_merge is missing, ask to install it even if ffmpeg is
+#   present. Time-chain groups can still use ffmpeg concat if the install is declined.
 # 2026.12.19 - v. 0.15.185 - User-facing plan, progress, and prompt text says time-chain / gap review
 #   instead of Contour chain / Contour suspect, because the same start+duration grouping
 #   also covers GoPro, Panasonic, 70mai, and other labelled clips. Contour+2 remains a
@@ -713,6 +716,8 @@ mp4_merge lookup (merge mode):
   3. ./mp4_merge-linux64, … in the current directory (interactive: install to /usr/local/bin,
      remove other copies on PATH and in the script directory)
   4. Same names in the script directory
+  If none is found, merge mode asks to install mp4_merge. Time-chain groups can
+  still use ffmpeg concat when the install is declined.
 
 Environment:
   MP4_MERGE_BIN           Path to mp4_merge binary (overrides search paths).
@@ -1165,7 +1170,7 @@ mp4_merge_print_not_found_help() {
 }
 
 # When mp4_merge is missing, ask whether to download/install it now (reuses update_mp4_merge).
-# Returns 0 if the user agreed and the install ran, 1 if declined / quit.
+# Returns 0 if the user agreed and the install ran, 1 if declined, 2 if quit.
 prompt_install_mp4_merge_now() {
   local rc prev_yes
 
@@ -1179,7 +1184,7 @@ prompt_install_mp4_merge_now() {
     case "$REPLY" in
       y) ;;
       n) echo "$(pgm_ts) Not installing mp4_merge."; return 1 ;;
-      q) echo "$(pgm_ts) Quit."; return 1 ;;
+      q) echo "$(pgm_ts) Quit."; return 2 ;;
     esac
   fi
 
@@ -11958,19 +11963,32 @@ do_merge() {
   local blob action si
   local -a files=() mergeable_blobs=() mergeable_suspect_notes=() mergeable_normalize=()
   merger=$(find_merger) || {
-    # Contour-only folders can merge with ffmpeg; GoPro still needs mp4_merge.
-    if command -v ffmpeg >/dev/null 2>&1; then
-      echo "$(pgm_ts) mp4_merge not found — Time-chain groups can still merge via ffmpeg concat."
-      merger="__ffmpeg_concat_only__"
-    else
-      mp4_merge_print_not_found_help
-      if ! prompt_install_mp4_merge_now; then
-        return 1
+    local install_rc=1
+    mp4_merge_print_not_found_help
+    # Ask whenever mp4_merge is missing. Time-chain groups can still use ffmpeg if
+    # the user declines; GoPro groups need mp4_merge.
+    if (( DO_YES )) || (( script_is_run_interactively )) || ! command -v ffmpeg >/dev/null 2>&1; then
+      prompt_install_mp4_merge_now
+      install_rc=$?
+      if (( install_rc == 2 )); then
+        return 0
       fi
-      merger=$(find_merger) || {
+      if (( install_rc == 0 )); then
+        merger=$(find_merger) || merger=""
+      else
+        merger=""
+      fi
+    else
+      merger=""
+    fi
+    if [[ -z "$merger" ]]; then
+      if command -v ffmpeg >/dev/null 2>&1; then
+        echo "$(pgm_ts) mp4_merge not found — Time-chain groups can still merge via ffmpeg concat."
+        merger="__ffmpeg_concat_only__"
+      else
         echo "$(pgm_ts) mp4_merge is still not available after the install attempt — cannot merge." >&2
         return 1
-      }
+      fi
     fi
   }
   if [[ "$merger" != "__ffmpeg_concat_only__" ]]; then
