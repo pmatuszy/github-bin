@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.214913 - add camera profiles for the phones, cameras, camcorders, and dashcams already handled by rename
 # v. 20261201.105600 - exiftool bar: (N/M this batch, A/B overall) for files that still need a decision
 # v. 20261121.124500 - decide menu: [z] change batch size (extends or shortens the current decide round)
 # v. 20261121.102400 - empty Make/Model/Comment show as (empty); [a] on empty file = apply this + later empties (still ask when tags exist)
@@ -22,6 +23,9 @@
 # v. 20261115.091000 - Contour profile is Contour+2 only (drop ROAM/GPS generics)
 # v. 20261115.090000 - initial: set Make/Model/Comment camera profiles (Contour, GoPro, 70mai, custom)
 #
+# 2026.12.19 - v. 0.1.18 - Camera profile menu and --camera include the GoPro models, Panasonic HC-X1600,
+#   Samsung, Xiaomi, Motorola, LG V20, Canon, and Nikon bodies already recognised by rename.sh.
+#   Contour+2, generic GoPro, 70mai-A510, and custom stay. Sony stays on custom until a model is named.
 # 2026.12.01 - v. 0.1.17 - exiftool progress shows this batch's write (28/50 this batch) and that file's place among every file that still needed a decision (78/1312 overall)
 # 2026.11.16 - v. 0.1.16 - Processing and apply banners show absolute Directory, then the file
 #   name (easier to see which folder the batch is working in).
@@ -82,8 +86,41 @@ Camera profiles (--camera or interactive menu):
   contour-plus-2  Make=Contour  Model=Contour+2  Comment=Contour+2 Camera
                   (aliases: contour+2, contour2, contour)
   gopro           Make=GoPro    Model=GoPro      Comment=GoPro
+  gopro-hero4-silver   Make=GoPro  Model=Hero4 Silver
+  gopro-hero6-black    Make=GoPro  Model=Hero6 Black
+  gopro-hero7-black    Make=GoPro  Model=Hero7 Black
+  gopro-hero10-black   Make=GoPro  Model=Hero10 Black
+  gopro-hero12-black   Make=GoPro  Model=Hero12 Black
+  gopro-mission1-pro   Make=GoPro  Model=Mission 1 Pro
+  panasonic-hc-x1600   Make=Panasonic  Model=HC-X1600
   70mai           Make=70mai    Model=A510       Comment=70mai-A510
+                  (alias: 70mai-a510)
+  samsung-s5-neo       Make=samsung  Model=SM-G903F
+  samsung-s9-plus      Make=samsung  Model=SM-G965U1
+  samsung-s21-fe       Make=samsung  Model=SM-G990B
+  samsung-s22          Make=samsung  Model=SM-S901B
+  samsung-s22-plus     Make=samsung  Model=SM-S906B
+  samsung-s22-ultra    Make=samsung  Model=SM-S908B
+  samsung-s23          Make=samsung  Model=SM-S911B
+  samsung-s23-plus     Make=samsung  Model=SM-S916B
+  samsung-s23-ultra    Make=samsung  Model=SM-S918B
+  samsung-s23-fe       Make=samsung  Model=SM-S711B
+  samsung-s24          Make=samsung  Model=SM-S921B
+  samsung-s24-plus     Make=samsung  Model=SM-S926B
+  samsung-s24-ultra    Make=samsung  Model=SM-S928B
+  samsung-s24-fe       Make=samsung  Model=SM-S721B
+  samsung-s25          Make=samsung  Model=SM-S931B
+  samsung-s25-plus     Make=samsung  Model=SM-S936B
+  samsung-s25-ultra    Make=samsung  Model=SM-S938B
+  xiaomi-mi-mix-3-5g   Make=Xiaomi  Model=Mi MIX 3 5G
+  xiaomi-mi-10t-pro    Make=Xiaomi  Model=Mi 10T Pro
+  motorola-edge-50-fusion  Make=motorola  Model=Edge 50 Fusion
+  lg-v20          Make=LG  Model=v20
+  canon-ixy-digital-50  Make=Canon  Model=IXY DIGITAL 50
+  nikon-coolpix-p900    Make=NIKON  Model=COOLPIX P900
+  nikon-d200      Make=NIKON  Model=NIKON D200
   custom          Ask for Make and Model (Comment = Make Model)
+  New profiles write Comment as Make plus Model.
 
 Options:
   -h, --help           Show this help and exit.
@@ -98,8 +135,7 @@ Options:
   --verbose            Print current tags even when already matching.
   --batch-size N       Decide/apply this many files per batch (default: all
                        if ≤50 files, else 50).
-  --camera PROFILE     One of: contour-plus-2 (aliases contour+2, contour2,
-                       contour), gopro, 70mai, custom (see above).
+  --camera PROFILE     One of the profile ids listed above, or custom.
   --make TEXT          Custom Make (implies --camera custom when set with --model).
   --model TEXT         Custom Model.
 
@@ -723,44 +759,97 @@ scm_normalize_camera_id() {
   printf '%s\n' "$id"
 }
 
+# id|label|make|model|comment. Empty comment means "Make Model".
+# Order is the interactive menu order. custom is added by the menu, not this table.
+SCM_PROFILE_ROWS=(
+  "contour-plus-2|Contour+2 Camera|Contour|Contour+2|Contour+2 Camera"
+  "gopro|GoPro|GoPro|GoPro|GoPro"
+  "gopro-hero4-silver|GoPro Hero4 Silver|GoPro|Hero4 Silver|"
+  "gopro-hero6-black|GoPro Hero6 Black|GoPro|Hero6 Black|"
+  "gopro-hero7-black|GoPro Hero7 Black|GoPro|Hero7 Black|"
+  "gopro-hero10-black|GoPro Hero10 Black|GoPro|Hero10 Black|"
+  "gopro-hero12-black|GoPro Hero12 Black|GoPro|Hero12 Black|"
+  "gopro-mission1-pro|GoPro Mission 1 Pro|GoPro|Mission 1 Pro|"
+  "panasonic-hc-x1600|Panasonic HC-X1600|Panasonic|HC-X1600|"
+  "70mai-a510|70mai-A510|70mai|A510|70mai-A510"
+  "samsung-s5-neo|Samsung Galaxy S5 Neo|samsung|SM-G903F|"
+  "samsung-s9-plus|Samsung Galaxy S9+|samsung|SM-G965U1|"
+  "samsung-s21-fe|Samsung Galaxy S21 FE 5G|samsung|SM-G990B|"
+  "samsung-s22|Samsung Galaxy S22|samsung|SM-S901B|"
+  "samsung-s22-plus|Samsung Galaxy S22+|samsung|SM-S906B|"
+  "samsung-s22-ultra|Samsung Galaxy S22 Ultra|samsung|SM-S908B|"
+  "samsung-s23|Samsung Galaxy S23|samsung|SM-S911B|"
+  "samsung-s23-plus|Samsung Galaxy S23+|samsung|SM-S916B|"
+  "samsung-s23-ultra|Samsung Galaxy S23 Ultra|samsung|SM-S918B|"
+  "samsung-s23-fe|Samsung Galaxy S23 FE|samsung|SM-S711B|"
+  "samsung-s24|Samsung Galaxy S24|samsung|SM-S921B|"
+  "samsung-s24-plus|Samsung Galaxy S24+|samsung|SM-S926B|"
+  "samsung-s24-ultra|Samsung Galaxy S24 Ultra|samsung|SM-S928B|"
+  "samsung-s24-fe|Samsung Galaxy S24 FE|samsung|SM-S721B|"
+  "samsung-s25|Samsung Galaxy S25|samsung|SM-S931B|"
+  "samsung-s25-plus|Samsung Galaxy S25+|samsung|SM-S936B|"
+  "samsung-s25-ultra|Samsung Galaxy S25 Ultra|samsung|SM-S938B|"
+  "xiaomi-mi-mix-3-5g|Xiaomi Mi MIX 3 5G|Xiaomi|Mi MIX 3 5G|"
+  "xiaomi-mi-10t-pro|Xiaomi Mi 10T Pro|Xiaomi|Mi 10T Pro|"
+  "motorola-edge-50-fusion|Motorola Edge 50 Fusion|motorola|Edge 50 Fusion|"
+  "lg-v20|LG V20|LG|v20|"
+  "canon-ixy-digital-50|Canon IXY Digital 50|Canon|IXY DIGITAL 50|"
+  "nikon-coolpix-p900|Nikon COOLPIX P900|NIKON|COOLPIX P900|"
+  "nikon-d200|Nikon D200|NIKON|NIKON D200|"
+)
+
 # Sets SCM_WANT_MAKE / SCM_WANT_MODEL / SCM_WANT_COMMENT / SCM_CAMERA_LABEL from id.
 # custom uses SCM_CUSTOM_MAKE / SCM_CUSTOM_MODEL when already set.
 scm_set_profile_from_id() {
-  local id
+  local id row pid label make model comment
   id="$(scm_normalize_camera_id "$1")"
-  case "$id" in
-    contour-plus-2)
-      SCM_WANT_MAKE="Contour"
-      SCM_WANT_MODEL="Contour+2"
-      SCM_WANT_COMMENT="Contour+2 Camera"
-      SCM_CAMERA_LABEL="Contour+2 Camera"
-      ;;
-    gopro)
-      SCM_WANT_MAKE="GoPro"
-      SCM_WANT_MODEL="GoPro"
-      SCM_WANT_COMMENT="GoPro"
-      SCM_CAMERA_LABEL="GoPro"
-      ;;
-    70mai|70mai-a510)
-      SCM_WANT_MAKE="70mai"
-      SCM_WANT_MODEL="A510"
-      SCM_WANT_COMMENT="70mai-A510"
-      SCM_CAMERA_LABEL="70mai-A510"
-      ;;
-    custom)
-      if [[ -z "${SCM_CUSTOM_MAKE:-}" || -z "${SCM_CUSTOM_MODEL:-}" ]]; then
-        return 1
-      fi
-      SCM_WANT_MAKE="$SCM_CUSTOM_MAKE"
-      SCM_WANT_MODEL="$SCM_CUSTOM_MODEL"
-      SCM_WANT_COMMENT="${SCM_CUSTOM_MAKE} ${SCM_CUSTOM_MODEL}"
-      SCM_CAMERA_LABEL="custom (${SCM_WANT_MAKE} / ${SCM_WANT_MODEL})"
-      ;;
-    *)
+  [[ "$id" == 70mai ]] && id="70mai-a510"
+  if [[ "$id" == custom ]]; then
+    if [[ -z "${SCM_CUSTOM_MAKE:-}" || -z "${SCM_CUSTOM_MODEL:-}" ]]; then
       return 1
-      ;;
+    fi
+    SCM_WANT_MAKE="$SCM_CUSTOM_MAKE"
+    SCM_WANT_MODEL="$SCM_CUSTOM_MODEL"
+    SCM_WANT_COMMENT="${SCM_CUSTOM_MAKE} ${SCM_CUSTOM_MODEL}"
+    SCM_CAMERA_LABEL="custom (${SCM_WANT_MAKE} / ${SCM_WANT_MODEL})"
+    return 0
+  fi
+  for row in "${SCM_PROFILE_ROWS[@]}"; do
+    IFS='|' read -r pid label make model comment <<< "$row"
+    [[ "$pid" == "$id" ]] || continue
+    SCM_WANT_MAKE="$make"
+    SCM_WANT_MODEL="$model"
+    if [[ -n "$comment" ]]; then
+      SCM_WANT_COMMENT="$comment"
+    else
+      SCM_WANT_COMMENT="${make} ${model}"
+    fi
+    SCM_CAMERA_LABEL="$label"
+    return 0
+  done
+  return 1
+}
+
+# Map a menu reply to a profile id. Old keys 1/2/3/4 still select the original rows.
+scm_profile_id_from_choice() {
+  local choice="$1" row pid
+  case "$choice" in
+    1) printf '%s\n' contour-plus-2; return 0 ;;
+    2) printf '%s\n' gopro; return 0 ;;
+    3) printf '%s\n' 70mai-a510; return 0 ;;
+    4|c|custom) printf '%s\n' custom; return 0 ;;
+    q) printf '%s\n' q; return 0 ;;
   esac
-  return 0
+  choice="$(scm_normalize_camera_id "$choice")"
+  [[ "$choice" == 70mai ]] && choice="70mai-a510"
+  for row in "${SCM_PROFILE_ROWS[@]}"; do
+    pid="${row%%|*}"
+    if [[ "$pid" == "$choice" ]]; then
+      printf '%s\n' "$pid"
+      return 0
+    fi
+  done
+  return 1
 }
 
 scm_ask_custom_make_model() {
@@ -791,7 +880,8 @@ scm_ask_custom_make_model() {
 }
 
 scm_choose_camera_profile() {
-  local choice
+  local choice row pid label
+  local -a menu_items=()
   if [[ -n "${CAMERA_CLI:-}" ]]; then
     if [[ "$(scm_normalize_camera_id "$CAMERA_CLI")" == custom ]]; then
       if [[ -z "${SCM_CUSTOM_MAKE:-}" || -z "${SCM_CUSTOM_MODEL:-}" ]]; then
@@ -824,48 +914,46 @@ scm_choose_camera_profile() {
   echo
   while true; do
     if declare -F script_arrow_menu >/dev/null 2>&1; then
-      scm_arrow_menu "" \
-        "1|Contour+2 Camera" \
-        "2|GoPro" \
-        "3|70mai-A510" \
-        "4|Custom Make / Model" \
-        "q|Quit"
+      menu_items=()
+      for row in "${SCM_PROFILE_ROWS[@]}"; do
+        pid="${row%%|*}"
+        label="${row#*|}"
+        label="${label%%|*}"
+        menu_items+=("${pid}|${label}")
+      done
+      menu_items+=("custom|Custom Make / Model" "q|Quit")
+      scm_arrow_menu "" "${menu_items[@]}"
       if [[ -z "${REPLY:-}" ]]; then
-        echo "$(scm_ts) Choose 1, 2, 3, 4, or q."
+        echo "$(scm_ts) Choose a listed profile id, or q."
         continue
       fi
     else
-      echo "  [1] Contour+2 Camera"
-      echo "  [2] GoPro"
-      echo "  [3] 70mai-A510"
-      echo "  [4] Custom Make / Model"
+      for row in "${SCM_PROFILE_ROWS[@]}"; do
+        pid="${row%%|*}"
+        label="${row#*|}"
+        label="${label%%|*}"
+        echo "  [${pid}] ${label}"
+      done
+      echo "  [custom] Custom Make / Model"
       echo "  [q] Quit"
       echo
-      scm_read_key "Camera [1/2/3/4/q] (no default): " ""
+      printf '%s Camera profile id (no default): ' "$(scm_ts)"
+      scm_prompt_wait_begin
+      read -r REPLY || REPLY=""
+      scm_prompt_wait_end
       if [[ -z "${REPLY:-}" ]]; then
-        echo "$(scm_ts) Choose 1, 2, 3, 4, or q."
+        echo "$(scm_ts) Choose a listed profile id, or q."
         continue
       fi
     fi
     choice="$(scm_choice "$REPLY")"
+    if ! choice="$(scm_profile_id_from_choice "$choice")"; then
+      echo "$(scm_ts) Unknown choice: ${REPLY}. Use a profile id from the list, or q."
+      continue
+    fi
     case "$choice" in
-      1)
-        scm_print_selected "1 = Contour+2 Camera"
-        scm_set_profile_from_id contour-plus-2
-        return 0
-        ;;
-      2)
-        scm_print_selected "2 = GoPro"
-        scm_set_profile_from_id gopro
-        return 0
-        ;;
-      3)
-        scm_print_selected "3 = 70mai-A510"
-        scm_set_profile_from_id 70mai
-        return 0
-        ;;
-      4)
-        scm_print_selected "4 = Custom Make / Model"
+      custom)
+        scm_print_selected "custom = Custom Make / Model"
         scm_ask_custom_make_model || continue
         scm_set_profile_from_id custom || continue
         return 0
@@ -875,7 +963,9 @@ scm_choose_camera_profile() {
         return 2
         ;;
       *)
-        echo "$(scm_ts) Unknown choice: ${REPLY}. Choose 1, 2, 3, 4, or q."
+        scm_set_profile_from_id "$choice" || continue
+        scm_print_selected "${choice} = ${SCM_CAMERA_LABEL}"
+        return 0
         ;;
     esac
   done
