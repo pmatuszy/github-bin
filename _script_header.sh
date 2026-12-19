@@ -1,4 +1,6 @@
 #!/bin/bash
+# v. 20261219.201125 - script_arrow_menu: keep fast Up/Down redraw on-screen; window a menu taller than the terminal
+# v. 20261219.200742 - script_arrow_menu: faster redraw (no sed/tput per line; rewrite only moved rows)
 # v. 20261219.200112 - script_arrow_menu: two-char keys (t4), optional ? return, start highlight
 # v. 20261209.171902 - script_arrow_menu: restore TTY on Ctrl-C; redraw by real line count (multi-line labels)
 # v. 20261206.173936 - optional boxes/figlet: detect a tty before the install prompt; no error box when skipped
@@ -25,6 +27,12 @@
 # v. 20260716.173600 - print_version_banner uses CALLER_SCRIPT version fields
 # v. 20260716.163300 - versioning v. YYYYMMDD.HH24MISS; parse first # v. YYYYMMDD.HHMMSS line
 
+# 2026.12.19 - v. 1.76.201125 - script_arrow_menu: Up/Down still rewrites only the changed rows.
+#                        If the list is taller than the terminal, show a window that fits so
+#                        redraw does not scroll and corrupt the menu.
+# 2026.12.19 - v. 1.75.200742 - script_arrow_menu: faster Up/Down redraw. Strip ANSI in bash,
+#                        cache terminal width, and rewrite only the two changed rows when each
+#                        item occupies a known number of visual lines.
 # 2026.12.19 - v. 1.74.200112 - script_arrow_menu: listed keys may be longer than one character
 #                        (av.sh tags a1/t4/…); SCRIPT_ARROW_MENU_RETURN_KEYS (e.g. ?) returns
 #                        without selecting; SCRIPT_ARROW_MENU_START_KEY restores the highlight.
@@ -728,6 +736,8 @@ script_printf_prompt() {
 # SCRIPT_ARROW_MENU_START_KEY highlights that row without marking it default.
 # SCRIPT_ARROW_MENU_RETURN_KEYS (e.g. "?") returns that key in REPLY and leaves
 # SCRIPT_ARROW_MENU_LAST_KEY as the highlighted option. Non-TTY: static list + one-key read.
+# Up/Down rewrites only the two changed rows. A list taller than the terminal is windowed
+# so the highlight stays on screen and redraw does not scroll.
 #######################################################################################
 SCRIPT_ARROW_STTY=""
 
@@ -743,13 +753,55 @@ script_arrow_menu_restore_tty() {
 }
 
 # Terminal width for wrap-aware row counting (floor 20, default 80).
+# Prefer COLUMNS so a redraw does not spawn tput on every arrow key.
 script_arrow_cols() {
-  local cols
-  cols="$(tput cols 2>/dev/null || true)"
+  local cols="${COLUMNS:-}"
+  if [[ ! "$cols" =~ ^[0-9]+$ ]] || (( cols < 20 )); then
+    cols="$(tput cols 2>/dev/null || true)"
+  fi
   if [[ ! "$cols" =~ ^[0-9]+$ ]] || (( cols < 20 )); then
     cols=80
   fi
   printf '%s' "$cols"
+}
+
+# Terminal height (floor 8, default 24). Prefer LINES so a redraw does not spawn tput.
+script_arrow_lines() {
+  local lines="${LINES:-}"
+  if [[ ! "$lines" =~ ^[0-9]+$ ]] || (( lines < 8 )); then
+    lines="$(tput lines 2>/dev/null || true)"
+  fi
+  if [[ ! "$lines" =~ ^[0-9]+$ ]] || (( lines < 8 )); then
+    lines=24
+  fi
+  printf '%s' "$lines"
+}
+
+# Cursor row (1-based) from ESC[6n into SCRIPT_ARROW_CURSOR_ROW. 0 if the terminal stays silent.
+script_arrow_cursor_row() {
+  local ch="" buf=""
+  SCRIPT_ARROW_CURSOR_ROW=0
+  [[ -t 0 && -t 1 ]] || return 1
+  printf '\033[6n'
+  while IFS= read -r -n 1 -t 0.08 ch; do
+    buf+="$ch"
+    [[ "$ch" == R ]] && break
+    (( ${#buf} > 32 )) && break
+  done
+  if [[ "$buf" =~ \[([0-9]+)\;[0-9]+R ]]; then
+    SCRIPT_ARROW_CURSOR_ROW="${BASH_REMATCH[1]}"
+    return 0
+  fi
+  return 1
+}
+
+# Visible length of TEXT after dropping ANSI CSI sequences. Sets SCRIPT_ARROW_VISIBLE_LEN.
+script_arrow_visible_len() {
+  local s="$1" re=$'\033\\[[0-9;]*[A-Za-z]'
+  while [[ "$s" =~ $re ]]; do
+    s="${s/"${BASH_REMATCH[0]}"/}"
+  done
+  SCRIPT_ARROW_VISIBLE_LEN=${#s}
 }
 
 # How many terminal rows a text block occupies (explicit newlines + wrap at COLS).
@@ -826,7 +878,11 @@ script_arrow_menu() {
   local item i n idx=0
   local byte="" c2="" c3="" ch="" accepted=0
   local rows=0 has_y=0 has_n=0 has_1=0 has_2=0
-  local key_disp mark line
+  local key_disp mark line cols=80 hint_start=0 hint_rows=0
+  local mark_txt="" body="" first_line="" rest=""
+  local term_lines=24 menu_avail=24 window_mode=0 view_first=0 view_last=0 full_height=0
+  local hint_plain=""
+  local -a item_start=() item_rows=() item_h=()
 
   for item in "$@"; do
     keys+=("${item%%|*}")
@@ -910,11 +966,11 @@ script_arrow_menu() {
   # Emit a (possibly multi-line) block, count visual rows into `rows`.
   # ANSI color codes are stripped before width math so wrap counts match the screen.
   script_arrow_menu_emit() {
-    local block="$1" cols="$2" line bare len
+    local block="$1" cols="$2" line len
     while IFS= read -r line || [[ -n "$line" ]]; do
       printf '%s\n' "$line"
-      bare="$(printf '%s' "$line" | sed -E 's/\x1B\[[0-9;]*m//g')"
-      len=${#bare}
+      script_arrow_visible_len "$line"
+      len=$SCRIPT_ARROW_VISIBLE_LEN
       if (( len <= 0 )); then
         ((++rows)) || true
       else
@@ -923,65 +979,253 @@ script_arrow_menu() {
     done <<< "$block"
   }
 
-  script_arrow_menu_draw() {
-    local j cols mark_txt body first_line rest
-    cols="$(script_arrow_cols)"
-    rows=0
-    for (( j = 0; j < n; j++ )); do
-      key_disp="$(script_arrow_key_disp "${keys[j]}" "$def_key")"
-      mark_txt="$(script_arrow_def_mark "${keys[j]}" "$def_key" "${labels[j]}")"
-      body="${labels[j]}${mark_txt}"
-      first_line="${body%%$'\n'*}"
-      if [[ "$body" == *$'\n'* ]]; then
-        rest="${body#*$'\n'}"
-      else
-        rest=""
+  script_arrow_menu_item_meta() {
+    local j="$1"
+    local key_lc
+    key_lc="${keys[j],,}"
+    key_lc="${key_lc//$'\r'/}"
+    key_lc="${key_lc//$'\n'/}"
+    if [[ -n "$def_key" && "$key_lc" == "$def_key" ]]; then
+      key_disp="${keys[j]^^}"
+    else
+      key_disp="${keys[j]}"
+    fi
+    mark_txt=""
+    if [[ -n "$def_key" && "$key_lc" == "$def_key" ]]; then
+      if [[ "${labels[j]}" != *'(default)'* && "${labels[j]}" != *'(oldest - default)'* ]]; then
+        mark_txt=' (default)'
       fi
-      if (( j == idx )); then
-        if (( SCRIPT_USE_COLORS )); then
-          script_arrow_menu_emit \
-            " ${SCRIPT_C_G}>${SCRIPT_C_0} [${key_disp}] ${SCRIPT_C_G}${first_line}${SCRIPT_C_0}" \
-            "$cols"
-          if [[ -n "$rest" ]]; then
-            script_arrow_menu_emit "${SCRIPT_C_G}${rest}${SCRIPT_C_0}" "$cols"
-          fi
-        else
-          script_arrow_menu_emit " > [${key_disp}] ${first_line}" "$cols"
-          if [[ -n "$rest" ]]; then
-            script_arrow_menu_emit "$rest" "$cols"
-          fi
+    fi
+    body="${labels[j]}${mark_txt}"
+    first_line="${body%%$'\n'*}"
+    if [[ "$body" == *$'\n'* ]]; then
+      rest="${body#*$'\n'}"
+    else
+      rest=""
+    fi
+  }
+
+  script_arrow_menu_print_item() {
+    local j="$1" highlight="$2"
+    script_arrow_menu_item_meta "$j"
+    if (( highlight )); then
+      if (( SCRIPT_USE_COLORS )); then
+        script_arrow_menu_emit \
+          " ${SCRIPT_C_G}>${SCRIPT_C_0} [${key_disp}] ${SCRIPT_C_G}${first_line}${SCRIPT_C_0}" \
+          "$cols"
+        if [[ -n "$rest" ]]; then
+          script_arrow_menu_emit "${SCRIPT_C_G}${rest}${SCRIPT_C_0}" "$cols"
         fi
       else
-        line="   [${key_disp}] ${first_line}"
-        if declare -F script_echo_option >/dev/null 2>&1 && [[ "$line" == *'(default)'* || "$line" == *'(oldest - default)'* ]]; then
-          # script_echo_option only highlights default markers on a single line.
-          script_echo_option "$line"
-          (( rows += $(script_arrow_visual_rows "$line" "$cols") )) || true
-        else
-          script_arrow_menu_emit "$line" "$cols"
-        fi
+        script_arrow_menu_emit " > [${key_disp}] ${first_line}" "$cols"
         if [[ -n "$rest" ]]; then
           script_arrow_menu_emit "$rest" "$cols"
         fi
       fi
-    done
-    if (( SCRIPT_USE_COLORS )); then
-      script_arrow_menu_emit \
-        "  ${SCRIPT_C_G}Up/Down move · Enter/Space select · or press a listed key${SCRIPT_C_0}" \
-        "$cols"
     else
-      script_arrow_menu_emit \
-        "  Up/Down move · Enter/Space select · or press a listed key" \
-        "$cols"
+      line="   [${key_disp}] ${first_line}"
+      if declare -F script_echo_option >/dev/null 2>&1 && [[ "$line" == *'(default)'* || "$line" == *'(oldest - default)'* ]]; then
+        script_echo_option "$line"
+        script_arrow_visible_len "$line"
+        if (( SCRIPT_ARROW_VISIBLE_LEN <= 0 )); then
+          ((++rows)) || true
+        else
+          (( rows += (SCRIPT_ARROW_VISIBLE_LEN + cols - 1) / cols )) || true
+        fi
+      else
+        script_arrow_menu_emit "$line" "$cols"
+      fi
+      if [[ -n "$rest" ]]; then
+        script_arrow_menu_emit "$rest" "$cols"
+      fi
     fi
   }
 
+  # Visual rows for one logical line. Empty line counts as 1. Sets SCRIPT_ARROW_LINE_ROWS.
+  script_arrow_menu_line_rows() {
+    script_arrow_visible_len "$1"
+    if (( SCRIPT_ARROW_VISIBLE_LEN <= 0 )); then
+      SCRIPT_ARROW_LINE_ROWS=1
+    else
+      SCRIPT_ARROW_LINE_ROWS=$(( (SCRIPT_ARROW_VISIBLE_LEN + cols - 1) / cols ))
+    fi
+  }
+
+  script_arrow_menu_measure_item() {
+    local j="$1" h=0 rline
+    script_arrow_menu_item_meta "$j"
+    # Highlight prefix is the same width as the plain prefix; colors are stripped.
+    script_arrow_menu_line_rows "   [${key_disp}] ${first_line}"
+    h=$SCRIPT_ARROW_LINE_ROWS
+    if [[ -n "$rest" ]]; then
+      while IFS= read -r rline || [[ -n "$rline" ]]; do
+        script_arrow_menu_line_rows "$rline"
+        h=$(( h + SCRIPT_ARROW_LINE_ROWS ))
+      done <<< "$rest"
+    fi
+    item_h[j]=$h
+  }
+
+  script_arrow_menu_measure_all() {
+    local j
+    full_height=0
+    for (( j = 0; j < n; j++ )); do
+      script_arrow_menu_measure_item "$j"
+      full_height=$(( full_height + item_h[j] ))
+    done
+  }
+
+  script_arrow_menu_hint_plain() {
+    hint_plain="  Up/Down move · Enter/Space select · or press a listed key"
+    if (( window_mode )); then
+      hint_plain+="  [$((view_first + 1))-$((view_last + 1))/${n}]"
+    fi
+  }
+
+  script_arrow_menu_measure_hint() {
+    local line
+    script_arrow_menu_hint_plain
+    hint_rows=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      script_arrow_menu_line_rows "$line"
+      hint_rows=$(( hint_rows + SCRIPT_ARROW_LINE_ROWS ))
+    done <<< "$hint_plain"
+    (( hint_rows < 1 )) && hint_rows=1
+  }
+
+  # Keep the drawn menu within menu_avail rows so the trailing newline does not scroll.
+  script_arrow_menu_fit() {
+    local budget used j guard=0
+    window_mode=0
+    view_first=0
+    view_last=$(( n - 1 ))
+    script_arrow_menu_measure_hint
+    if (( full_height + hint_rows <= menu_avail )); then
+      return 0
+    fi
+    window_mode=1
+    if (( idx < view_first )); then
+      view_first=$idx
+    fi
+    while (( guard < n + 3 )); do
+      ((++guard)) || true
+      if (( idx < view_first )); then
+        view_first=$idx
+      fi
+      view_last=$view_first
+      script_arrow_menu_measure_hint
+      budget=$(( menu_avail - hint_rows ))
+      (( budget < 1 )) && budget=1
+      used=0
+      for (( j = view_first; j < n; j++ )); do
+        if (( used > 0 && used + item_h[j] > budget )); then
+          break
+        fi
+        used=$(( used + item_h[j] ))
+        view_last=$j
+      done
+      if (( idx > view_last )); then
+        view_first=$(( view_first + 1 ))
+        (( view_first > idx )) && view_first=$idx
+        continue
+      fi
+      break
+    done
+    script_arrow_menu_measure_hint
+  }
+
+  script_arrow_menu_draw() {
+    local j
+    cols="$(script_arrow_cols)"
+    rows=0
+    item_start=()
+    item_rows=()
+    for (( j = 0; j < n; j++ )); do
+      if (( window_mode )) && (( j < view_first || j > view_last )); then
+        item_start[j]=-1
+        item_rows[j]=0
+        continue
+      fi
+      item_start[j]=$rows
+      script_arrow_menu_print_item "$j" "$(( j == idx ))"
+      item_rows[j]=$(( rows - item_start[j] ))
+    done
+    hint_start=$rows
+    script_arrow_menu_hint_plain
+    if (( SCRIPT_USE_COLORS )); then
+      script_arrow_menu_emit "  ${SCRIPT_C_G}${hint_plain#  }${SCRIPT_C_0}" "$cols"
+    else
+      script_arrow_menu_emit "$hint_plain" "$cols"
+    fi
+    hint_rows=$(( rows - hint_start ))
+  }
+
   script_arrow_menu_redraw() {
+    local now_cols now_lines
+    now_cols="$(script_arrow_cols)"
+    now_lines="$(script_arrow_lines)"
+    if [[ "$now_cols" != "$cols" ]]; then
+      cols="$now_cols"
+      script_arrow_menu_measure_all
+    fi
+    if [[ "$now_lines" != "$term_lines" ]]; then
+      term_lines="$now_lines"
+      menu_avail=$(( term_lines - 2 ))
+      (( menu_avail < 4 )) && menu_avail=4
+    fi
+    script_arrow_menu_fit
     if (( rows > 0 )); then
       # Move to the top of the previous draw, then erase everything below.
       printf '\033[%dA\033[J' "$rows"
     fi
     script_arrow_menu_draw
+  }
+
+  # Rewrite only the two rows whose highlight changed. Falls back to a full redraw
+  # when the terminal size changed, the window moved, or row geometry is unknown.
+  script_arrow_menu_redraw_move() {
+    local old="$1" new="$2" now_cols now_lines up i r
+    local prev_first=$view_first prev_last=$view_last
+    now_cols="$(script_arrow_cols)"
+    now_lines="$(script_arrow_lines)"
+    if (( rows <= 0 )) || [[ "$now_cols" != "$cols" ]] || [[ "$now_lines" != "$term_lines" ]] \
+      || (( ${#item_rows[@]} != n )); then
+      script_arrow_menu_redraw
+      return 0
+    fi
+    script_arrow_menu_fit
+    if (( window_mode )) && (( view_first != prev_first || view_last != prev_last )); then
+      script_arrow_menu_redraw
+      return 0
+    fi
+    if (( item_rows[old] <= 0 || item_rows[new] <= 0 )); then
+      script_arrow_menu_redraw
+      return 0
+    fi
+    cols="$now_cols"
+    # Cursor sits just below the hint. Rewrite the old row, then the new row.
+    for i in "$old" "$new"; do
+      up=$(( rows - item_start[i] ))
+      (( up > 0 )) && printf '\033[%dA' "$up"
+      for (( r = 0; r < item_rows[i]; r++ )); do
+        printf '\033[2K'
+        if (( r + 1 < item_rows[i] )); then
+          printf '\033[1B'
+        fi
+      done
+      if (( item_rows[i] > 1 )); then
+        printf '\033[%dA' $(( item_rows[i] - 1 ))
+      fi
+      printf '\r'
+      # print_item appends to `rows`; keep the stored total stable during a move.
+      local saved_rows=$rows
+      rows=0
+      script_arrow_menu_print_item "$i" "$(( i == new ))"
+      rows=$saved_rows
+      # After printing item_rows lines, cursor is at the line after this item.
+      up=$(( rows - item_start[i] - item_rows[i] ))
+      (( up > 0 )) && printf '\033[%dB' "$up"
+    done
   }
 
   SCRIPT_ARROW_STTY="$(stty -g 2>/dev/null || true)"
@@ -995,9 +1239,23 @@ script_arrow_menu() {
   trap 'script_arrow_menu_restore_tty; trap - EXIT; exit 130' INT
   trap 'script_arrow_menu_restore_tty; trap - EXIT; exit 143' TERM
   script_arrow_flush_stdin
+  cols="$(script_arrow_cols)"
+  term_lines="$(script_arrow_lines)"
+  if script_arrow_cursor_row && (( SCRIPT_ARROW_CURSOR_ROW > 0 )); then
+    # Leave the cursor's landing row free: the hint newline must not scroll the menu.
+    menu_avail=$(( term_lines - SCRIPT_ARROW_CURSOR_ROW ))
+  else
+    # Late cursor reports must not be read as menu keys.
+    script_arrow_flush_stdin
+    # No cursor report. Assume one line (title or prompt) is already above the menu.
+    menu_avail=$(( term_lines - 2 ))
+  fi
+  (( menu_avail < 4 )) && menu_avail=4
+  script_arrow_menu_measure_all
+  script_arrow_menu_fit
   script_arrow_menu_draw
 
-  local typed="" exact=0 longer=0 match_i=-1 k=""
+  local typed="" exact=0 longer=0 match_i=-1 k="" old_idx=0
   while (( ! accepted )); do
     byte=""
     if [[ -n "$typed" ]]; then
@@ -1036,19 +1294,25 @@ script_arrow_menu() {
         IFS= read -r -t 0.05 -n 1 c3 || c3=""
         case "$c3" in
           A)
+            old_idx=$idx
             if (( idx > 0 )); then
               idx=$((idx - 1))
             fi
             SCRIPT_ARROW_MENU_LAST_KEY="$(script_arrow_choice "${keys[idx]}")"
-            script_arrow_menu_redraw
+            if (( idx != old_idx )); then
+              script_arrow_menu_redraw_move "$old_idx" "$idx"
+            fi
             continue
             ;;
           B)
+            old_idx=$idx
             if (( idx < n - 1 )); then
               idx=$((idx + 1))
             fi
             SCRIPT_ARROW_MENU_LAST_KEY="$(script_arrow_choice "${keys[idx]}")"
-            script_arrow_menu_redraw
+            if (( idx != old_idx )); then
+              script_arrow_menu_redraw_move "$old_idx" "$idx"
+            fi
             continue
             ;;
         esac
