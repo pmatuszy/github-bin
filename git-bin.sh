@@ -1,10 +1,13 @@
 #!/bin/bash
+# v. 20261219.211141 - cleanup: remove renamed video-pgm-merge.sh from bin on deploy
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260719.190417 - cleanup: remove renamed pgm-update-yt-dlp.sh from bin on deploy
 # v. 20260716.184500 - accept --no_startup_delay after pull/batch (gitbdb alias)
 
 # 20260716.165700 - deploy message: ASCII arrow (boxes mangles Unicode)
 
+# 2026.12.19 - v. 3.2 - On deploy, delete the renamed video-pgm-merge.sh left in bin.
+#   The merge script is video-pgm-merge-and-make-gpx.sh.
 # 2026.07.16 - v. 3.1 - chmod +x git-bin.sh and wrappers in clone after sync (git mode 644)
 # 2026.07.16 - v. 3.0 - consolidate git-pull/push/fetch/reset and _git-bin-common into one script
 #
@@ -243,7 +246,8 @@ git_bin_cleanup_bin_copies() {
         "${profile_root}/bin/_git-economist-common.sh" \
         "${profile_root}/bin/git-economist-pull.sh" "${profile_root}/bin/git-economist-push.sh" \
         "${profile_root}/bin/vmware-fix.sh" "${profile_root}/bin/65535" \
-        "${profile_root}/bin/pgm-update-yt-dlp.sh" 2>/dev/null
+        "${profile_root}/bin/pgm-update-yt-dlp.sh" \
+        "${profile_root}/bin/video-pgm-merge.sh" 2>/dev/null
   rm -v "${profile_root}/bin/"*talled*client 2>/dev/null
 }
 
