@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.222601 - mismatch menu defaults to Merge; [s] writes Proposed on later files with the same Current
 # v. 20261219.215639 - camera profile menu uses two-digit numbers so the list is easier to read
 # v. 20261219.214913 - add camera profiles for the phones, cameras, camcorders, and dashcams already handled by rename
 # v. 20261201.105600 - exiftool bar: (N/M this batch, A/B overall) for files that still need a decision
@@ -24,6 +25,8 @@
 # v. 20261115.091000 - Contour profile is Contour+2 only (drop ROAM/GPS generics)
 # v. 20261115.090000 - initial: set Make/Model/Comment camera profiles (Contour, GoPro, 70mai, custom)
 #
+# 2026.12.19 - v. 0.1.20 - When tags already exist but differ, Merge is the default. [s] writes Proposed on this file
+#   and on every later file whose Current Make, Model, and Comment are exactly the same.
 # 2026.12.19 - v. 0.1.19 - Camera profile menu shows two-digit numbers in brackets; --camera still uses profile ids.
 # 2026.12.19 - v. 0.1.18 - Camera profile menu and --camera include the GoPro models, Panasonic HC-X1600,
 #   Samsung, Xiaomi, Motorola, LG V20, Canon, and Nikon bodies already recognised by rename.sh.
@@ -152,8 +155,9 @@ the batch's questions:
   [q] Quit (abandons unapplied plans for the current batch)
 
   Tags already filled (but not matching the profile):
-  [Y] Overwrite with the profile (default)
-  [m] Merge — fill only empty fields; keep non-empty Make/Model/Comment
+  [M] Merge — fill only empty fields; keep non-empty Make/Model/Comment (default)
+  [s] Same Current as above: write Proposed, for this file and the rest of this run
+  [y] Overwrite with the profile
   [k] Keep current tags on this file
   [a] Overwrite this and every later file that differs
   [K] Keep existing tags for the rest of this run (only tag fully empty files)
@@ -427,6 +431,14 @@ scm_tags_match_wanted() {
   [[ "${SCM_CUR_MAKE}" == "$want_make" ]] || return 1
   [[ "${SCM_CUR_MODEL}" == "$want_model" ]] || return 1
   [[ "${SCM_CUR_COMMENT}" == "$want_comment" ]] || return 1
+  return 0
+}
+
+# True when Current Make/Model/Comment match the triple remembered by [s].
+scm_tags_match_same_current() {
+  [[ "${SCM_CUR_MAKE}" == "${SAME_CUR_MAKE}" ]] || return 1
+  [[ "${SCM_CUR_MODEL}" == "${SAME_CUR_MODEL}" ]] || return 1
+  [[ "${SCM_CUR_COMMENT}" == "${SAME_CUR_COMMENT}" ]] || return 1
   return 0
 }
 
@@ -1028,6 +1040,9 @@ scm_decide_file() {
 
   NEED=$((NEED + 1))
   scm_tags_any_filled && has_existing=1
+  if (( has_existing )); then
+    def=m
+  fi
 
   # Rest-of-run: keep existing non-matching tags; only auto-tag fully empty files.
   if (( ALWAYS_KEEP_EXISTING )); then
@@ -1048,6 +1063,14 @@ scm_decide_file() {
     scm_print_tag_plan "$f"
     echo "$(scm_ts) Queued (overwrite): ${f##*/}"
     scm_queue_write "$f" "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT" "overwrite"
+    return 0
+  fi
+
+  # Rest-of-run: same Current as the file where [s] was chosen → write Proposed.
+  if (( ALWAYS_SAME_CURRENT )) && scm_tags_match_same_current; then
+    scm_print_tag_plan "$f"
+    echo "$(scm_ts) Queued (same Current, write Proposed): ${f##*/}"
+    scm_queue_write "$f" "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT" "same Current"
     return 0
   fi
 
@@ -1078,8 +1101,9 @@ scm_decide_file() {
   if (( has_existing )); then
     echo "  Tags are already filled but do not match ${SCM_CAMERA_LABEL}."
     menu_opts=(
-      "y|Overwrite with ${SCM_CAMERA_LABEL}"
       "m|Merge — fill only empty fields; keep non-empty Make/Model/Comment"
+      "s|Same Current as above: write Proposed, for this file and the rest of this run"
+      "y|Overwrite with ${SCM_CAMERA_LABEL}"
       "k|Keep current tags on this file"
       "a|Overwrite this and every later file that differs"
       "R|Keep existing tags for the rest of this run (only tag fully empty files)"
@@ -1088,7 +1112,7 @@ scm_decide_file() {
       "n|Skip this file"
       "q|Quit (abandon this batch's pending writes)"
     )
-    keys="$(scm_keys "$def" y m k a K b z n q)"
+    keys="$(scm_keys "$def" m s y k a K b z n q)"
   else
     menu_opts=(
       "y|Apply this file"
@@ -1189,6 +1213,24 @@ scm_decide_file() {
         scm_queue_write "$f" "$SCM_MERGED_MAKE" "$SCM_MERGED_MODEL" "$SCM_MERGED_COMMENT" "merge empties"
         return 0
         ;;
+      s)
+        if (( ! has_existing )); then
+          echo "$(scm_ts) [s] is only for files that already have some tags."
+          continue
+        fi
+        scm_print_selected "s = Same Current as above: write Proposed, for this file and the rest of this run"
+        ALWAYS_SAME_CURRENT=1
+        ALWAYS_APPLY=0
+        ALWAYS_APPLY_EMPTY=0
+        ALWAYS_KEEP_EXISTING=0
+        SAME_CUR_MAKE="$SCM_CUR_MAKE"
+        SAME_CUR_MODEL="$SCM_CUR_MODEL"
+        SAME_CUR_COMMENT="$SCM_CUR_COMMENT"
+        echo "$(scm_ts) Queued (overwrite): ${f##*/}"
+        scm_queue_write "$f" "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT" "same Current"
+        echo "$(scm_ts) Later files with the same Current Make, Model, and Comment will get ${SCM_CAMERA_LABEL}."
+        return 0
+        ;;
       k)
         if (( ! has_existing )); then
           echo "$(scm_ts) No existing tags to keep; use Skip or Apply."
@@ -1200,6 +1242,7 @@ scm_decide_file() {
           ALWAYS_KEEP_EXISTING=1
           ALWAYS_APPLY=0
           ALWAYS_APPLY_EMPTY=0
+          ALWAYS_SAME_CURRENT=0
           KEPT=$((KEPT + 1))
           echo "$(scm_ts) Kept existing tags: ${f##*/}"
           echo "$(scm_ts) Will keep existing tags for later files; only fully empty files get ${SCM_CAMERA_LABEL}."
@@ -1219,6 +1262,7 @@ scm_decide_file() {
         ALWAYS_KEEP_EXISTING=1
         ALWAYS_APPLY=0
         ALWAYS_APPLY_EMPTY=0
+        ALWAYS_SAME_CURRENT=0
         KEPT=$((KEPT + 1))
         echo "$(scm_ts) Kept existing tags: ${f##*/}"
         echo "$(scm_ts) Will keep existing tags for later files; only fully empty files get ${SCM_CAMERA_LABEL}."
@@ -1230,6 +1274,7 @@ scm_decide_file() {
           ALWAYS_APPLY=1
           ALWAYS_APPLY_EMPTY=0
           ALWAYS_KEEP_EXISTING=0
+          ALWAYS_SAME_CURRENT=0
           echo "$(scm_ts) Queued (overwrite): ${f##*/}"
           scm_queue_write "$f" "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT" "overwrite"
           echo "$(scm_ts) Will overwrite differing tags with ${SCM_CAMERA_LABEL} on every later file."
@@ -1238,6 +1283,7 @@ scm_decide_file() {
           ALWAYS_APPLY_EMPTY=1
           ALWAYS_APPLY=0
           ALWAYS_KEEP_EXISTING=0
+          ALWAYS_SAME_CURRENT=0
           echo "$(scm_ts) Queued (apply): ${f##*/}"
           scm_queue_write "$f" "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT" "apply"
           echo "$(scm_ts) Will apply ${SCM_CAMERA_LABEL} to every later empty file; still ask when tags already exist."
@@ -1493,6 +1539,10 @@ VERBOSE=0
 ALWAYS_APPLY=0
 ALWAYS_APPLY_EMPTY=0
 ALWAYS_KEEP_EXISTING=0
+ALWAYS_SAME_CURRENT=0
+SAME_CUR_MAKE=""
+SAME_CUR_MODEL=""
+SAME_CUR_COMMENT=""
 BATCH_SIZE=0
 BATCH_SIZE_CLI=""
 CAMERA_CLI=""
