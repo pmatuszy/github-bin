@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.225605 - Current/Proposed table uses boxes when installed; plain table otherwise
 # v. 20261219.224200 - per-file camera profile with best guess as default; batch size prompt accepts q to quit
 # v. 20261219.222601 - mismatch menu defaults to Merge; [s] writes Proposed on later files with the same Current
 # v. 20261219.215639 - camera profile menu uses two-digit numbers so the list is easier to read
@@ -26,6 +27,9 @@
 # v. 20261115.091000 - Contour profile is Contour+2 only (drop ROAM/GPS generics)
 # v. 20261115.090000 - initial: set Make/Model/Comment camera profiles (Contour, GoPro, 70mai, custom)
 #
+# 2026.12.19 - v. 0.1.22 - The per-file Current / Proposed table is drawn with boxes when that
+#   command is installed. If boxes is missing, root is offered an install; otherwise the same
+#   table is printed without a box.
 # 2026.12.19 - v. 0.1.21 - Ask for the camera profile on each file, with the best guess as the default.
 #   Empty Make/Model/Comment is guessed from Device Model Name, Camera Model Name, Android Model,
 #   Handler Description, firmware, and rename.sh filename labels. [s] on the profile question reuses
@@ -526,8 +530,15 @@ scm_guess_camera_profile() {
   base="${f##*/}"
 
   if [[ -n "${SCM_CUR_MAKE}${SCM_CUR_MODEL}${SCM_CUR_COMMENT}" ]]; then
-    scm_try_guess_text "${SCM_CUR_MAKE} ${SCM_CUR_MODEL} ${SCM_CUR_COMMENT}" \
-      "Make / Model / Comment = $(scm_disp_tag "$SCM_CUR_MAKE") / $(scm_disp_tag "$SCM_CUR_MODEL") / $(scm_disp_tag "$SCM_CUR_COMMENT")" && return 0
+    local cur_src=""
+    if [[ -n "$SCM_CUR_MODEL" ]]; then
+      cur_src="Model = ${SCM_CUR_MODEL}"
+    elif [[ -n "$SCM_CUR_MAKE" ]]; then
+      cur_src="Make = ${SCM_CUR_MAKE}"
+    else
+      cur_src="Comment = ${SCM_CUR_COMMENT}"
+    fi
+    scm_try_guess_text "${SCM_CUR_MAKE} ${SCM_CUR_MODEL} ${SCM_CUR_COMMENT}" "$cur_src" && return 0
   fi
   scm_try_guess_text "${SCM_META_DEVICE_MODEL}" "Device Model Name = ${SCM_META_DEVICE_MODEL}" && return 0
   scm_try_guess_text "${SCM_META_CAMERA_MODEL}" "Camera Model Name = ${SCM_META_CAMERA_MODEL}" && return 0
@@ -1303,6 +1314,120 @@ scm_print_guess_lines() {
   fi
 }
 
+scm_boxes_available() {
+  type -fP boxes >/dev/null 2>&1
+}
+
+# Use boxes for the Current / Proposed table when present. If missing, offer an
+# install only when this session is root; otherwise keep the plain table.
+scm_ensure_boxes() {
+  SCM_USE_BOXES=0
+  if scm_boxes_available; then
+    SCM_USE_BOXES=1
+    return 0
+  fi
+  echo "$(scm_ts) boxes is not installed."
+  # _script_header.sh already offers an optional boxes install at startup.
+  if declare -F check_if_installed >/dev/null 2>&1; then
+    if [[ "$(id -u)" -eq 0 ]]; then
+      echo "  Suggest: apt install boxes"
+    else
+      echo "  Not root — cannot install boxes. Try: apt install boxes"
+    fi
+  elif (( script_is_run_interactively )) && [[ "$(id -u)" -eq 0 ]] && command -v apt-get >/dev/null 2>&1; then
+    echo "  The boxed Current / Proposed table needs boxes."
+    if declare -F pgm_prompt_before_apt_install >/dev/null 2>&1 \
+      && pgm_prompt_before_apt_install boxes; then
+      pgm_apt_install_packages boxes || true
+    fi
+  elif [[ "$(id -u)" -eq 0 ]]; then
+    echo "  Suggest: apt install boxes"
+  else
+    echo "  Not root — cannot install boxes. Try: apt install boxes"
+  fi
+  if scm_boxes_available; then
+    SCM_USE_BOXES=1
+    echo "$(scm_ts) boxes is installed; the Current / Proposed table will use a box."
+    return 0
+  fi
+  echo "$(scm_ts) Using the plain Current / Proposed table."
+  return 0
+}
+
+# Proposed Make/Model/Comment for a profile id. Empty when there is no guess yet.
+scm_profile_proposed_tags() {
+  local id="${1:-}" row pid label make model comment
+  SCM_PROP_MAKE=""
+  SCM_PROP_MODEL=""
+  SCM_PROP_COMMENT=""
+  [[ -n "$id" ]] || return 1
+  id="$(scm_normalize_camera_id "$id")"
+  [[ "$id" == 70mai ]] && id="70mai-a510"
+  for row in "${SCM_PROFILE_ROWS[@]}"; do
+    IFS='|' read -r pid label make model comment <<< "$row"
+    [[ "$pid" == "$id" ]] || continue
+    SCM_PROP_MAKE="$make"
+    SCM_PROP_MODEL="$model"
+    if [[ -n "$comment" ]]; then
+      SCM_PROP_COMMENT="$comment"
+    else
+      SCM_PROP_COMMENT="${make} ${model}"
+    fi
+    return 0
+  done
+  return 1
+}
+
+scm_print_current_proposed() {
+  local prop_make="${1:-}" prop_model="${2:-}" prop_comment="${3:-}"
+  local cur_make cur_model cur_comment
+  local w_cur=7 w_prop=8
+  local line
+  local -a lines=()
+  cur_make="$(scm_disp_tag "$SCM_CUR_MAKE")"
+  cur_model="$(scm_disp_tag "$SCM_CUR_MODEL")"
+  cur_comment="$(scm_disp_tag "$SCM_CUR_COMMENT")"
+  [[ -n "$prop_make" ]] || prop_make="(choose a profile)"
+  [[ -n "$prop_model" ]] || prop_model="(choose a profile)"
+  [[ -n "$prop_comment" ]] || prop_comment="(choose a profile)"
+  for line in "$cur_make" "$cur_model" "$cur_comment" Current; do
+    (( ${#line} > w_cur )) && w_cur=${#line}
+  done
+  for line in "$prop_make" "$prop_model" "$prop_comment" Proposed; do
+    (( ${#line} > w_prop )) && w_prop=${#line}
+  done
+  # boxes trims leading spaces, so the boxed table starts with a Tag column.
+  if (( SCM_USE_BOXES )) && scm_boxes_available; then
+    printf -v line '%-10s %-*s  %s' "Tag" "$w_cur" "Current" "Proposed"
+    lines+=("$line")
+    printf -v line '%-10s %-*s  %s' "Make" "$w_cur" "$cur_make" "$prop_make"
+    lines+=("$line")
+    printf -v line '%-10s %-*s  %s' "Model" "$w_cur" "$cur_model" "$prop_model"
+    lines+=("$line")
+    printf -v line '%-10s %-*s  %s' "Comment" "$w_cur" "$cur_comment" "$prop_comment"
+    lines+=("$line")
+    printf '%s\n' "${lines[@]}" | boxes -a l -d stone
+  else
+    printf -v line '  %-10s %-*s  %s' "" "$w_cur" "Current" "Proposed"
+    lines+=("$line")
+    printf -v line '  %-10s %-*s  %s' "Make" "$w_cur" "$cur_make" "$prop_make"
+    lines+=("$line")
+    printf -v line '  %-10s %-*s  %s' "Model" "$w_cur" "$cur_model" "$prop_model"
+    lines+=("$line")
+    printf -v line '  %-10s %-*s  %s' "Comment" "$w_cur" "$cur_comment" "$prop_comment"
+    lines+=("$line")
+    printf '%s\n' "${lines[@]}"
+  fi
+}
+
+scm_print_guess_table() {
+  if scm_profile_proposed_tags "${SCM_GUESS_ID:-}"; then
+    scm_print_current_proposed "$SCM_PROP_MAKE" "$SCM_PROP_MODEL" "$SCM_PROP_COMMENT"
+  else
+    scm_print_current_proposed "" "" ""
+  fi
+}
+
 # Choose the profile for this file. Return 0 chosen, 2 quit, 3 begin apply, 4 skip.
 # auto=1 uses the guess / same-guess / --camera without asking.
 scm_resolve_profile_for_file() {
@@ -1318,7 +1443,9 @@ scm_resolve_profile_for_file() {
   if (( SAME_GUESS_ACTIVE )) && [[ -n "${SCM_GUESS_ID}" && "${SCM_GUESS_ID}" == "${SAME_GUESS_KEY}" ]]; then
     scm_apply_remembered_guess_profile || return 1
     scm_print_processing "$f"
-    echo "  Current Make / Model / Comment: $(scm_disp_tag "$SCM_CUR_MAKE") / $(scm_disp_tag "$SCM_CUR_MODEL") / $(scm_disp_tag "$SCM_CUR_COMMENT")"
+    echo
+    scm_print_current_proposed "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT"
+    echo
     scm_print_guess_lines
     SCM_PROFILE_SAME_GUESS=1
     SCM_TAG_PLAN_NO_BANNER=1
@@ -1334,7 +1461,9 @@ scm_resolve_profile_for_file() {
   fi
 
   scm_print_processing "$f"
-  echo "  Current Make / Model / Comment: $(scm_disp_tag "$SCM_CUR_MAKE") / $(scm_disp_tag "$SCM_CUR_MODEL") / $(scm_disp_tag "$SCM_CUR_COMMENT")"
+  echo
+  scm_print_guess_table
+  echo
   scm_print_guess_lines
   SCM_TAG_PLAN_NO_BANNER=1
   echo
@@ -1471,25 +1600,25 @@ scm_resolve_profile_for_file() {
 }
 
 scm_print_tag_plan() {
-  local f="$1"
+  local f="$1" already_shown=0
   if (( ! SCM_TAG_PLAN_NO_BANNER )); then
     scm_print_processing "$f"
+  else
+    already_shown=1
   fi
   SCM_TAG_PLAN_NO_BANNER=0
+  echo
+  scm_print_current_proposed "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT"
+  echo
   if (( SCM_PROFILE_SAME_GUESS )); then
     echo "  Camera profile: ${SCM_CAMERA_LABEL} (same guess as above)"
     SCM_PROFILE_SAME_GUESS=0
   else
     echo "  Camera profile: ${SCM_CAMERA_LABEL}"
   fi
-  if (( ! SCM_FORCE_CAMERA )); then
+  if (( ! SCM_FORCE_CAMERA )) && (( ! already_shown )); then
     scm_print_guess_lines
   fi
-  echo
-  printf '  %-10s %-24s %s\n' "" "Current" "Proposed"
-  printf '  %-10s %-24s %s\n' "Make" "$(scm_disp_tag "$SCM_CUR_MAKE")" "$SCM_WANT_MAKE"
-  printf '  %-10s %-24s %s\n' "Model" "$(scm_disp_tag "$SCM_CUR_MODEL")" "$SCM_WANT_MODEL"
-  printf '  %-10s %-24s %s\n' "Comment" "$(scm_disp_tag "$SCM_CUR_COMMENT")" "$SCM_WANT_COMMENT"
 }
 
 # Decide only (queue writes). Return 2 = quit (abandon current batch plans).
@@ -2129,6 +2258,10 @@ SAME_GUESS_PROFILE=""
 SAME_GUESS_CUSTOM_MAKE=""
 SAME_GUESS_CUSTOM_MODEL=""
 SCM_FORCE_CAMERA=0
+SCM_USE_BOXES=0
+SCM_PROP_MAKE=""
+SCM_PROP_MODEL=""
+SCM_PROP_COMMENT=""
 SCM_TAG_PLAN_NO_BANNER=0
 SCM_PROFILE_SAME_GUESS=0
 SCM_BATCH_SIZE_QUIT=0
@@ -2294,6 +2427,8 @@ if ! scm_find_exiftool >/dev/null; then
   echo "$(scm_ts) exiftool not found (set SCM_EXIFTOOL or install exiftool)." >&2
   exit 1
 fi
+
+scm_ensure_boxes
 
 # Subfolders below the chosen folders: ask once (unless -r was given).
 if (( ! RECURSIVE )); then
