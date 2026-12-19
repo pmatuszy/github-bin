@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.205900 - GoPro clips stay on chapter and size-split paths; a small gap alone does not merge short files
 # v. 20261219.205337 - Panasonic HC-X1600 metadata: offer merge only when the earlier file is over 20 GB and the gap is within ±1 s
 # v. 20261219.200112 - ask to install mp4_merge when it is missing, even if ffmpeg can merge time-chain groups
 # v. 20261219.193833 - user-facing time-chain / gap-review labels instead of Contour chain and suspect
@@ -190,6 +191,10 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.19 - v. 0.15.188 - GoPro clips (rename names such as GoPro_Mission1_Pro, and raw
+#   GXccnnnn chapter files) are not chained by a small start+duration gap. Short clips stay
+#   standalone. GoPro merges still use _part_XX / letter chapters, raw GX chapters, or a
+#   real ~4 GB / ~12 GB size split, including a smaller last chapter after a full one.
 # 2026.12.19 - v. 0.15.187 - Panasonic HC-X1600, recognised from metadata (Make / Model or
 #   Device Manufacturer / Device Model Name), is not offered for merge unless the earlier
 #   file is larger than 20 GB and the gap to the next clip is within ±1 s. The next clip
@@ -608,7 +613,10 @@ Merge behaviour:
     30s early to 12s after the previous end (confident). Gaps of 13–45s are gap-review
     candidates (default Preview joins). Other singles that are not time-chain names, with the same
     small gaps are also offered, except 70mai NO*/EV* clips (those stay with the
-    dashcam journey pass so front and back are not paired). A shorter clip does not chain into one at least twice
+    dashcam journey pass so front and back are not paired) and GoPro clips.
+    GoPro names are merged only as chapters or as a real ~4 GB / ~12 GB size split;
+    a short clip with a small gap is left standalone. File size of the earlier clip
+    decides whether a size-split run starts. A shorter clip does not chain into one at least twice
     as long (short must not lead a much longer chapter). Existing Contour half-merges
     (…_Contour_concat_parts_AA-BB.mp4) can chain with later Contour chapters; the
     new output extends the part range (01-02 + next → 01-03) instead of replacing
@@ -6816,12 +6824,16 @@ pgm_timestamps_suspect_link() {
 # Eligible for generic small-gap chaining (not Contour-parseable — those use Contour builders).
 # 70mai NO*/EV* are excluded: front and back share a timeline, so a time-sorted chain
 # pairs …597F with …598B. The dashcam journey pass groups each camera letter on its own.
+# GoPro clips are excluded: chapter and size-split passes already decide those merges,
+# and a small gap alone must not join short recordings (size has to show a full chapter).
 is_small_gap_chainable_segment() {
   local f="$1" sz dur min_b base
   base="${f##*/}"
   is_concat_output_basename "$base" && return 1
   [[ "$base" =~ ^(NO|EV)[0-9]{8}-[0-9]{6}-[0-9]{6}[A-Za-z]\.[mM][pP]4$ ]] && return 1
   contour_link_basename_parse "$base" 2>/dev/null && return 1
+  gopro_timestamp_cam_from_basename "$base" 2>/dev/null && return 1
+  gopro_raw_chapter_parse "$base" 2>/dev/null && return 1
   min_b="${PGM_CONTOUR_MIN_BYTES:-10485760}"
   [[ "$min_b" =~ ^[0-9]+$ ]] || min_b=10485760
   sz=$(file_size_bytes "$f")
@@ -9858,6 +9870,8 @@ build_chapter_groups() {
   build_contour_suspect_groups
   # 6c) Other singles with a small start+duration gap (same Contour stop slack).
   #     70mai NO*/EV* are not eligible; step 7 groups each camera letter alone.
+  #     GoPro clips are not eligible: short files stay standalone unless a chapter
+  #     or size-split pass already grouped them.
   build_small_gap_groups
   # 6d) Suspect-band gaps among those remaining non-Contour singles
   build_small_gap_suspect_groups
@@ -10283,6 +10297,7 @@ print_group_plan() {
     echo "      (up to ${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45} s is offered for review)."
     echo "      For 70mai NO*/EV*, journeys need sequence +1 and ~50–90 s between starts (not this gap alone)."
     echo "      Panasonic HC-X1600 is offered only when the gap is within ±1 s and the earlier file is larger than 20 GB."
+    echo "      GoPro clips are not merged from a small gap alone; chapter names or a ~4 GB / ~12 GB size split are required."
     echo "      If the next file is already in a merge group, this standalone is only the neighbour before that group."
     echo
   fi
