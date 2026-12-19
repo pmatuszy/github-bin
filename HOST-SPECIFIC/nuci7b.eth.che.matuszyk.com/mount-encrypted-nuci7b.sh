@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.150315 - print end-of-run SUMMARY with timings like the other scripts
 # v. 20261219.145445 - repair fsck inconsistencies with -y and refuse mount if they remain
 # v. 20261219.144705 - remount if LUKS mapper is already open after umount without luksClose
 # v. 20261219.144220 - prompt with timeout to run smr-disks-timeout.sh before mounting Buffalo SMR disks
@@ -18,6 +19,7 @@
 # Before vgchange, offer to run smr-disks-timeout.sh for the Buffalo SMR disks.
 # Reuse an already-open LUKS mapper so umount without luksClose can be mounted again.
 # Repair filesystem inconsistencies before mount; refuse to mount if they remain.
+# Print a SUMMARY with timings at the end of the run.
 #
 
 show_help() {
@@ -31,6 +33,7 @@ Buffalo enclosure has SMR disks. Default is Yes; timeout is 300 seconds.
 Before each mount, fsck preens the filesystem. If preen cannot repair
 inconsistencies, fsck runs again with -y. The volume is mounted only
 when the filesystem is consistent.
+A SUMMARY with timings is printed at the end.
 
 Options:
   -h, --help           Show this help and exit.
@@ -48,6 +51,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Started before the header so the startup delay counts as wait time.
+MOUNT_SCRIPT_START_NS="$(LC_ALL=C date +%s.%N 2>/dev/null || date +%s)"
 . "${profile_location_dir:-$HOME}/bin/_script_header.sh" "${HEADER_EXTRA_ARGS[@]}"
 
 while [[ $# -gt 0 ]]; do
@@ -58,6 +63,92 @@ while [[ $# -gt 0 ]]; do
     *) break ;;
   esac
 done
+
+MOUNT_PROCESSING_SEC=0
+MOUNT_PROC_MARK=""
+MOUNT_SUMMARY_DONE=0
+MOUNT_SMR_RESULT="not started"
+MOUNT_RAID_RESULT="not attempted"
+MOUNT_BUFFALO_RESULT="not attempted"
+MOUNT_NFS_RESULT="not attempted"
+MOUNT_EXPORTFS_RESULT="not attempted"
+
+mount_now_ns() {
+  LC_ALL=C date +%s.%N 2>/dev/null || date +%s
+}
+
+mount_format_wall_clock() {
+  local ns="$1"
+  date -d "@${ns%.*}" '+%Y.%m.%d %H:%M:%S' 2>/dev/null \
+    || date -r "${ns%.*}" '+%Y.%m.%d %H:%M:%S' 2>/dev/null \
+    || printf '%s\n' "${ns%.*}"
+}
+
+mount_format_duration_sec() {
+  local sec="${1:-0}"
+  awk -v s="${sec}" 'BEGIN {
+    if (s < 0) s = 0
+    h = int(s / 3600)
+    m = int((s - h * 3600) / 60)
+    x = s - h * 3600 - m * 60
+    if (h > 0) printf "%dh %02dm %05.2fs", h, m, x
+    else if (m > 0) printf "%dm %05.2fs", m, x
+    else printf "%.2f s", s
+  }'
+}
+
+mount_summary_kv() {
+  printf '  %-22s %s\n' "${1}:" "$2"
+}
+
+mount_processing_begin() {
+  MOUNT_PROC_MARK="$(mount_now_ns)"
+}
+
+mount_processing_end() {
+  local t_end
+  [[ -n "${MOUNT_PROC_MARK:-}" ]] || return 0
+  t_end="$(mount_now_ns)"
+  MOUNT_PROCESSING_SEC="$(awk -v acc="${MOUNT_PROCESSING_SEC:-0}" -v t0="${MOUNT_PROC_MARK}" -v t1="${t_end}" \
+    'BEGIN { printf "%.6f", acc + (t1 - t0) }')"
+  MOUNT_PROC_MARK=""
+}
+
+mount_print_summary() {
+  local end_ns total_sec wait_sec
+  (( MOUNT_SUMMARY_DONE )) && return 0
+  MOUNT_SUMMARY_DONE=1
+  mount_processing_end
+  end_ns="$(mount_now_ns)"
+  total_sec="$(awk -v s0="${MOUNT_SCRIPT_START_NS:-0}" -v s1="${end_ns}" 'BEGIN { printf "%.6f", s1 - s0 }')"
+  wait_sec="$(awk -v t="${total_sec}" -v p="${MOUNT_PROCESSING_SEC:-0}" 'BEGIN { w = t - p; if (w < 0) w = 0; printf "%.6f", w }')"
+
+  if declare -F script_summary_begin >/dev/null 2>&1; then
+    script_summary_begin 22
+  else
+    echo
+    echo "--- Run summary ---"
+    mount_summary_kv "Script" "$(script_live_basename 2>/dev/null || basename -- "$0")"
+    mount_summary_kv "Version" "${SCRIPT_VERSION_NUMBER:-unknown}"
+  fi
+  mount_summary_kv "SMR timeouts" "${MOUNT_SMR_RESULT}"
+  mount_summary_kv "/mnt/luks-raid1-A" "${MOUNT_RAID_RESULT}"
+  mount_summary_kv "/mnt/luks-buffalo2" "${MOUNT_BUFFALO_RESULT}"
+  mount_summary_kv "NFS restart" "${MOUNT_NFS_RESULT}"
+  mount_summary_kv "exportfs" "${MOUNT_EXPORTFS_RESULT}"
+  echo
+  echo "--- Timing ---"
+  mount_summary_kv "Started" "$(mount_format_wall_clock "${MOUNT_SCRIPT_START_NS}")"
+  mount_summary_kv "Finished" "$(date '+%Y.%m.%d %H:%M:%S')"
+  mount_summary_kv "Total wall time" "$(mount_format_duration_sec "${total_sec}")"
+  mount_summary_kv "Processing time" "$(mount_format_duration_sec "${MOUNT_PROCESSING_SEC:-0}")  (SMR setup, vgchange, unlock, fsck, mount, NFS)"
+  mount_summary_kv "Other/wait time" "$(mount_format_duration_sec "${wait_sec}")  (prompts, startup delay, overhead)"
+  if declare -F script_summary_end >/dev/null 2>&1; then
+    script_summary_end
+  else
+    echo
+  fi
+}
 
 echo
 read -r -p "Enter password: " -s PASSWD
@@ -178,6 +269,7 @@ local mapper_path="/dev/mapper/${mapper}"
 
 if mountpoint -q "$2"; then
    echo "$2 is already mounted ... exiting"
+   MOUNT_LAST_RESULT="already mounted"
    echo "<== ########## mount_fs_master($1, $2, $3)"
    return
 fi
@@ -187,11 +279,13 @@ if luks_mapper_matches_source "$mapper" "$1"; then
 elif [[ -b "$mapper_path" ]]; then
   echo "$mapper_path already exists, but it is not the open LUKS mapping for $1"
   echo  ; echo "CANNOT MOUNT $1 at $2 !!!!!!!"; echo "exiting ..."
+  MOUNT_LAST_RESULT="CANNOT MOUNT (mapper mismatch)"
   echo "<== ########## mount_fs_master($1, $2, $3)"
   return
 else
   if ! echo -n "$PASSWD" | cryptsetup luksOpen "${1}" "$mapper" -d -; then
     echo  ; echo "CANNOT MOUNT $1 at $2 !!!!!!!"; echo "exiting ..."
+    MOUNT_LAST_RESULT="CANNOT MOUNT (luksOpen failed)"
     echo "<== ########## mount_fs_master($1, $2, $3)"
     return
   fi
@@ -201,14 +295,17 @@ if ! run_fsck "$mapper_path"; then
   echo
   echo "CANNOT MOUNT $1 at $2: filesystem is inconsistent and fsck could not repair it"
   echo "exiting ..."
+  MOUNT_LAST_RESULT="CANNOT MOUNT (fsck failed)"
   echo "<== ########## mount_fs_master($1, $2, $3)"
   return
 fi
 
 if mount -o "$3" "$mapper_path" "${2}"; then
   echo ; echo "mount of $1 under $2 was SUCCESSFUL" ; echo
+  MOUNT_LAST_RESULT="SUCCESSFUL"
 else
   echo ; echo "CANNOT MOUNT $1 at $2 !!!!!!!"; echo "exiting ..."
+  MOUNT_LAST_RESULT="CANNOT MOUNT (mount failed)"
 fi
 
 echo "<== ########## mount_fs_master($1, $2, $3)"
@@ -232,6 +329,7 @@ echo "smr-disks-timeout.sh raises disk timeouts so firmware pauses are not treat
 
 if [[ -z "$smr_script" ]]; then
   echo "smr-disks-timeout.sh was not found; continuing without raising disk timeouts."
+  MOUNT_SMR_RESULT="not found; continued without raising timeouts"
   return
 fi
 
@@ -246,12 +344,18 @@ fi
 case "${answer}" in
   n|N)
     echo "Skipping smr-disks-timeout.sh."
+    MOUNT_SMR_RESULT="skipped"
     ;;
   *)
     echo "Running ${smr_script} ..."
+    mount_processing_begin
     if ! bash "$smr_script" --no_startup_delay; then
       echo "smr-disks-timeout.sh failed; continuing with mount."
+      MOUNT_SMR_RESULT="failed; continued with mount"
+    else
+      MOUNT_SMR_RESULT="ran ${smr_script}"
     fi
+    mount_processing_end
     ;;
 esac
 }
@@ -259,6 +363,7 @@ esac
 
 maybe_run_smr_disks_timeout
 
+mount_processing_begin
 vgchange -a y
 sleep 1
 
@@ -267,11 +372,15 @@ sleep 1
 # mount_fs_master /dev/vg_crypto_20230925/lv_crypto_20230925      /mnt/luks-worek noatime
 
 # mount_fs_master /dev/vg_crypto_20230807/lv_luks_20230807   /mnt/luks-raid1-A  noatime
+MOUNT_LAST_RESULT="not attempted"
 mount_fs_master /dev/vg_crypto_20231205/lv_crypto_20231205   /mnt/luks-raid1-A  noatime
+MOUNT_RAID_RESULT="${MOUNT_LAST_RESULT}"
 
 # !!! buffalo2 has SMR disks so we mount them differently !!!!
 # Keep noatime; lazytime + commit=60 cut random metadata writes. Default data=ordered and barriers stay on.
+MOUNT_LAST_RESULT="not attempted"
 mount_fs_master /dev/vg_crypto_buffalo2/lv_do_luksa_buffalo2 /mnt/luks-buffalo2 noatime,lazytime,commit=60,errors=remount-ro
+MOUNT_BUFFALO_RESULT="${MOUNT_LAST_RESULT}"
 
 # /mnt/luks-NO-MIRROR SMR !!!!!!
 # mount_fs_master /dev/vg_crypto_20240714_NO-MIRRROR/lv_crypto_20240714_NO-MIRRROR /mnt/luks-NO-MIRROR noatime,data=writeback,barrier=0,nobh,errors=remount-ro
@@ -283,10 +392,21 @@ echo ; echo
 echo "restarting NFS server (service often fails at boot because exported filesystems are not mounted yet)"
 echo "now that they are mounted, restarting the service..."
 echo ; echo
-systemctl restart nfs-kernel-server
+if systemctl restart nfs-kernel-server; then
+  MOUNT_NFS_RESULT="restarted"
+else
+  MOUNT_NFS_RESULT="restart failed"
+fi
 
 echo
-exportfs -av
+if exportfs -av; then
+  MOUNT_EXPORTFS_RESULT="ok"
+else
+  MOUNT_EXPORTFS_RESULT="failed"
+fi
 echo
+
+mount_processing_end
+mount_print_summary
 
 . "${profile_location_dir:-$HOME}/bin/_script_footer.sh"
