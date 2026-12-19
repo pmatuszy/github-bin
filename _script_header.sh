@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.201725 - script_arrow_menu: always draw the full menu; drop the short on-screen window
 # v. 20261219.201125 - script_arrow_menu: keep fast Up/Down redraw on-screen; window a menu taller than the terminal
 # v. 20261219.200742 - script_arrow_menu: faster redraw (no sed/tput per line; rewrite only moved rows)
 # v. 20261219.200112 - script_arrow_menu: two-char keys (t4), optional ? return, start highlight
@@ -27,6 +28,9 @@
 # v. 20260716.173600 - print_version_banner uses CALLER_SCRIPT version fields
 # v. 20260716.163300 - versioning v. YYYYMMDD.HH24MISS; parse first # v. YYYYMMDD.HHMMSS line
 
+# 2026.12.19 - v. 1.77.201725 - script_arrow_menu: always print the full list. A menu taller
+#                        than the terminal stays complete in the scrollback. Up/Down still
+#                        rewrites only the changed rows when the whole menu fits on screen.
 # 2026.12.19 - v. 1.76.201125 - script_arrow_menu: Up/Down still rewrites only the changed rows.
 #                        If the list is taller than the terminal, show a window that fits so
 #                        redraw does not scroll and corrupt the menu.
@@ -736,8 +740,8 @@ script_printf_prompt() {
 # SCRIPT_ARROW_MENU_START_KEY highlights that row without marking it default.
 # SCRIPT_ARROW_MENU_RETURN_KEYS (e.g. "?") returns that key in REPLY and leaves
 # SCRIPT_ARROW_MENU_LAST_KEY as the highlighted option. Non-TTY: static list + one-key read.
-# Up/Down rewrites only the two changed rows. A list taller than the terminal is windowed
-# so the highlight stays on screen and redraw does not scroll.
+# Up/Down rewrites only the two changed rows when the whole menu fits on screen.
+# The full list is always printed, including when it is taller than the terminal.
 #######################################################################################
 SCRIPT_ARROW_STTY=""
 
@@ -880,9 +884,8 @@ script_arrow_menu() {
   local rows=0 has_y=0 has_n=0 has_1=0 has_2=0
   local key_disp mark line cols=80 hint_start=0 hint_rows=0
   local mark_txt="" body="" first_line="" rest=""
-  local term_lines=24 menu_avail=24 window_mode=0 view_first=0 view_last=0 full_height=0
-  local hint_plain=""
-  local -a item_start=() item_rows=() item_h=()
+  local term_lines=24 menu_start_row=0 menu_on_screen=0
+  local -a item_start=() item_rows=()
 
   for item in "$@"; do
     keys+=("${item%%|*}")
@@ -1041,97 +1044,15 @@ script_arrow_menu() {
     fi
   }
 
-  # Visual rows for one logical line. Empty line counts as 1. Sets SCRIPT_ARROW_LINE_ROWS.
-  script_arrow_menu_line_rows() {
-    script_arrow_visible_len "$1"
-    if (( SCRIPT_ARROW_VISIBLE_LEN <= 0 )); then
-      SCRIPT_ARROW_LINE_ROWS=1
-    else
-      SCRIPT_ARROW_LINE_ROWS=$(( (SCRIPT_ARROW_VISIBLE_LEN + cols - 1) / cols ))
+  # Partial row rewrite is safe only while the whole last draw is still on screen.
+  script_arrow_menu_note_fit() {
+    term_lines="$(script_arrow_lines)"
+    menu_on_screen=0
+    if (( menu_start_row > 0 )); then
+      (( menu_start_row + rows <= term_lines )) && menu_on_screen=1
+    elif (( rows + 2 <= term_lines )); then
+      menu_on_screen=1
     fi
-  }
-
-  script_arrow_menu_measure_item() {
-    local j="$1" h=0 rline
-    script_arrow_menu_item_meta "$j"
-    # Highlight prefix is the same width as the plain prefix; colors are stripped.
-    script_arrow_menu_line_rows "   [${key_disp}] ${first_line}"
-    h=$SCRIPT_ARROW_LINE_ROWS
-    if [[ -n "$rest" ]]; then
-      while IFS= read -r rline || [[ -n "$rline" ]]; do
-        script_arrow_menu_line_rows "$rline"
-        h=$(( h + SCRIPT_ARROW_LINE_ROWS ))
-      done <<< "$rest"
-    fi
-    item_h[j]=$h
-  }
-
-  script_arrow_menu_measure_all() {
-    local j
-    full_height=0
-    for (( j = 0; j < n; j++ )); do
-      script_arrow_menu_measure_item "$j"
-      full_height=$(( full_height + item_h[j] ))
-    done
-  }
-
-  script_arrow_menu_hint_plain() {
-    hint_plain="  Up/Down move · Enter/Space select · or press a listed key"
-    if (( window_mode )); then
-      hint_plain+="  [$((view_first + 1))-$((view_last + 1))/${n}]"
-    fi
-  }
-
-  script_arrow_menu_measure_hint() {
-    local line
-    script_arrow_menu_hint_plain
-    hint_rows=0
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      script_arrow_menu_line_rows "$line"
-      hint_rows=$(( hint_rows + SCRIPT_ARROW_LINE_ROWS ))
-    done <<< "$hint_plain"
-    (( hint_rows < 1 )) && hint_rows=1
-  }
-
-  # Keep the drawn menu within menu_avail rows so the trailing newline does not scroll.
-  script_arrow_menu_fit() {
-    local budget used j guard=0
-    window_mode=0
-    view_first=0
-    view_last=$(( n - 1 ))
-    script_arrow_menu_measure_hint
-    if (( full_height + hint_rows <= menu_avail )); then
-      return 0
-    fi
-    window_mode=1
-    if (( idx < view_first )); then
-      view_first=$idx
-    fi
-    while (( guard < n + 3 )); do
-      ((++guard)) || true
-      if (( idx < view_first )); then
-        view_first=$idx
-      fi
-      view_last=$view_first
-      script_arrow_menu_measure_hint
-      budget=$(( menu_avail - hint_rows ))
-      (( budget < 1 )) && budget=1
-      used=0
-      for (( j = view_first; j < n; j++ )); do
-        if (( used > 0 && used + item_h[j] > budget )); then
-          break
-        fi
-        used=$(( used + item_h[j] ))
-        view_last=$j
-      done
-      if (( idx > view_last )); then
-        view_first=$(( view_first + 1 ))
-        (( view_first > idx )) && view_first=$idx
-        continue
-      fi
-      break
-    done
-    script_arrow_menu_measure_hint
   }
 
   script_arrow_menu_draw() {
@@ -1141,39 +1062,25 @@ script_arrow_menu() {
     item_start=()
     item_rows=()
     for (( j = 0; j < n; j++ )); do
-      if (( window_mode )) && (( j < view_first || j > view_last )); then
-        item_start[j]=-1
-        item_rows[j]=0
-        continue
-      fi
       item_start[j]=$rows
       script_arrow_menu_print_item "$j" "$(( j == idx ))"
       item_rows[j]=$(( rows - item_start[j] ))
     done
     hint_start=$rows
-    script_arrow_menu_hint_plain
     if (( SCRIPT_USE_COLORS )); then
-      script_arrow_menu_emit "  ${SCRIPT_C_G}${hint_plain#  }${SCRIPT_C_0}" "$cols"
+      script_arrow_menu_emit \
+        "  ${SCRIPT_C_G}Up/Down move · Enter/Space select · or press a listed key${SCRIPT_C_0}" \
+        "$cols"
     else
-      script_arrow_menu_emit "$hint_plain" "$cols"
+      script_arrow_menu_emit \
+        "  Up/Down move · Enter/Space select · or press a listed key" \
+        "$cols"
     fi
     hint_rows=$(( rows - hint_start ))
+    script_arrow_menu_note_fit
   }
 
   script_arrow_menu_redraw() {
-    local now_cols now_lines
-    now_cols="$(script_arrow_cols)"
-    now_lines="$(script_arrow_lines)"
-    if [[ "$now_cols" != "$cols" ]]; then
-      cols="$now_cols"
-      script_arrow_menu_measure_all
-    fi
-    if [[ "$now_lines" != "$term_lines" ]]; then
-      term_lines="$now_lines"
-      menu_avail=$(( term_lines - 2 ))
-      (( menu_avail < 4 )) && menu_avail=4
-    fi
-    script_arrow_menu_fit
     if (( rows > 0 )); then
       # Move to the top of the previous draw, then erase everything below.
       printf '\033[%dA\033[J' "$rows"
@@ -1182,23 +1089,13 @@ script_arrow_menu() {
   }
 
   # Rewrite only the two rows whose highlight changed. Falls back to a full redraw
-  # when the terminal size changed, the window moved, or row geometry is unknown.
+  # when the terminal size changed, the menu does not fit on screen, or geometry is unknown.
   script_arrow_menu_redraw_move() {
     local old="$1" new="$2" now_cols now_lines up i r
-    local prev_first=$view_first prev_last=$view_last
     now_cols="$(script_arrow_cols)"
     now_lines="$(script_arrow_lines)"
-    if (( rows <= 0 )) || [[ "$now_cols" != "$cols" ]] || [[ "$now_lines" != "$term_lines" ]] \
-      || (( ${#item_rows[@]} != n )); then
-      script_arrow_menu_redraw
-      return 0
-    fi
-    script_arrow_menu_fit
-    if (( window_mode )) && (( view_first != prev_first || view_last != prev_last )); then
-      script_arrow_menu_redraw
-      return 0
-    fi
-    if (( item_rows[old] <= 0 || item_rows[new] <= 0 )); then
+    if (( rows <= 0 )) || (( ! menu_on_screen )) || [[ "$now_cols" != "$cols" ]] \
+      || [[ "$now_lines" != "$term_lines" ]] || (( ${#item_rows[@]} != n )); then
       script_arrow_menu_redraw
       return 0
     fi
@@ -1242,17 +1139,12 @@ script_arrow_menu() {
   cols="$(script_arrow_cols)"
   term_lines="$(script_arrow_lines)"
   if script_arrow_cursor_row && (( SCRIPT_ARROW_CURSOR_ROW > 0 )); then
-    # Leave the cursor's landing row free: the hint newline must not scroll the menu.
-    menu_avail=$(( term_lines - SCRIPT_ARROW_CURSOR_ROW ))
+    menu_start_row=$SCRIPT_ARROW_CURSOR_ROW
   else
     # Late cursor reports must not be read as menu keys.
     script_arrow_flush_stdin
-    # No cursor report. Assume one line (title or prompt) is already above the menu.
-    menu_avail=$(( term_lines - 2 ))
+    menu_start_row=0
   fi
-  (( menu_avail < 4 )) && menu_avail=4
-  script_arrow_menu_measure_all
-  script_arrow_menu_fit
   script_arrow_menu_draw
 
   local typed="" exact=0 longer=0 match_i=-1 k="" old_idx=0
