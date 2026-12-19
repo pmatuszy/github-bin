@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.145445 - repair fsck inconsistencies with -y and refuse mount if they remain
 # v. 20261219.144705 - remount if LUKS mapper is already open after umount without luksClose
 # v. 20261219.144220 - prompt with timeout to run smr-disks-timeout.sh before mounting Buffalo SMR disks
 # v. 20261219.143657 - mount luks-buffalo2 with SMR-friendly ext4 options (drop writeback/barrier=0/nobh)
@@ -16,6 +17,7 @@
 # Unlock and mount nuci7b encrypted volumes, including SMR buffalo2.
 # Before vgchange, offer to run smr-disks-timeout.sh for the Buffalo SMR disks.
 # Reuse an already-open LUKS mapper so umount without luksClose can be mounted again.
+# Repair filesystem inconsistencies before mount; refuse to mount if they remain.
 #
 
 show_help() {
@@ -26,6 +28,9 @@ mount_fs_master /dev/vg_crypto_raidsonic/lv_do_luksa_raidsonic  /mnt/luks-raidso
 
 Before vgchange, asks whether to run smr-disks-timeout.sh because the
 Buffalo enclosure has SMR disks. Default is Yes; timeout is 300 seconds.
+Before each mount, fsck preens the filesystem. If preen cannot repair
+inconsistencies, fsck runs again with -y. The volume is mounted only
+when the filesystem is consistent.
 
 Options:
   -h, --help           Show this help and exit.
@@ -59,36 +64,99 @@ read -r -p "Enter password: " -s PASSWD
 echo
 
 ################################################################################
+fsck_exit_is_ok() {
+################################################################################
+  local rc="${1:-255}"
+  # 0 clean, 1 errors corrected, 2 corrected and reboot recommended
+  (( rc == 0 || rc == 1 || rc == 2 ))
+}
+################################################################################
+run_fsck_command() {
+################################################################################
+  local device="$1"
+  local mode="$2"
+  local fstype
+  fstype="$(lsblk -no FSTYPE "$device" | awk 'NF { print; exit }')"
+
+  if [[ "$fstype" == ext4 ]]; then
+    if [[ "$mode" == repair ]]; then
+      fsck.ext4 -f -y "$device"
+    else
+      fsck.ext4 -f -p "$device"
+    fi
+  else
+    if [[ "$mode" == repair ]]; then
+      fsck -y -C -M -R -T "$device"
+    else
+      fsck -C -M -R -T "$device"
+    fi
+  fi
+}
+################################################################################
 run_fsck() {
 ################################################################################
-echo ; echo "==> ########## run_fsck($1)"
+local device="$1"
+local return_code=0
 
-echo running fsck on $1 ...
+echo ; echo "==> ########## run_fsck($device)"
 
-if [ $(lsblk -no FSTYPE $1) == 'ext4' ];then
-  fsck.ext4 -f -p $1
-else
-  fsck      -C -M -R -T $1
-fi
+echo "running fsck on $device ..."
 
+run_fsck_command "$device" preen
 return_code=$?
-echo "fsck exit code: $return_code (pass 1)"
+echo "fsck exit code: $return_code (preen)"
 
-if (( $return_code != 0 ));then
-  echo
-  echo ... and once again fsck
-  echo
-
-  if [ $(lsblk -no FSTYPE $1) == 'ext4' ];then
-    fsck.ext4 -f -p $1
+if fsck_exit_is_ok "$return_code"; then
+  if (( return_code != 0 )); then
+    echo
+    echo "... verifying filesystem after preen repairs"
+    echo
+    run_fsck_command "$device" preen
+    return_code=$?
+    echo "fsck exit code: $return_code (verify)"
+    if ! fsck_exit_is_ok "$return_code"; then
+      echo "filesystem still has inconsistencies after preen"
+      echo "<== ########## run_fsck($device)"
+      return 1
+    fi
   else
-    fsck      -C -M -R -T $1
+    echo "fsck completed"
   fi
-  echo "fsck exit code: $? (pass 2)"
-else
-  echo "fsck completed"
+  echo "<== ########## run_fsck($device)"
+  return 0
 fi
-echo "<== ########## run_fsck($1)"
+
+echo
+echo "preen fsck could not repair inconsistencies on $device"
+echo "running repair fsck (-y) to fix them ..."
+echo
+
+run_fsck_command "$device" repair
+return_code=$?
+echo "fsck exit code: $return_code (repair)"
+
+if ! fsck_exit_is_ok "$return_code"; then
+  echo "repair fsck did not leave $device consistent"
+  echo "<== ########## run_fsck($device)"
+  return 1
+fi
+
+echo
+echo "... verifying filesystem after repair"
+echo
+run_fsck_command "$device" preen
+return_code=$?
+echo "fsck exit code: $return_code (verify)"
+
+if ! fsck_exit_is_ok "$return_code"; then
+  echo "filesystem still has inconsistencies after repair"
+  echo "<== ########## run_fsck($device)"
+  return 1
+fi
+
+echo "fsck repair completed"
+echo "<== ########## run_fsck($device)"
+return 0
 }
 ################################################################################
 luks_mapper_matches_source() {
@@ -129,9 +197,18 @@ else
   fi
 fi
 
-run_fsck "$mapper_path"
+if ! run_fsck "$mapper_path"; then
+  echo
+  echo "CANNOT MOUNT $1 at $2: filesystem is inconsistent and fsck could not repair it"
+  echo "exiting ..."
+  echo "<== ########## mount_fs_master($1, $2, $3)"
+  return
+fi
+
 if mount -o "$3" "$mapper_path" "${2}"; then
   echo ; echo "mount of $1 under $2 was SUCCESSFUL" ; echo
+else
+  echo ; echo "CANNOT MOUNT $1 at $2 !!!!!!!"; echo "exiting ..."
 fi
 
 echo "<== ########## mount_fs_master($1, $2, $3)"
