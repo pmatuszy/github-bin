@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.152642 - stamp only the main mount, fsck, SMR, NFS, and exportfs steps
 # v. 20261219.150315 - print end-of-run SUMMARY with timings like the other scripts
 # v. 20261219.145445 - repair fsck inconsistencies with -y and refuse mount if they remain
 # v. 20261219.144705 - remount if LUKS mapper is already open after umount without luksClose
@@ -20,6 +21,7 @@
 # Reuse an already-open LUKS mapper so umount without luksClose can be mounted again.
 # Repair filesystem inconsistencies before mount; refuse to mount if they remain.
 # Print a SUMMARY with timings at the end of the run.
+# Stamp only the main steps with [ YYYY.MM.DD HH:MM:SS ].
 #
 
 show_help() {
@@ -34,6 +36,7 @@ Before each mount, fsck preens the filesystem. If preen cannot repair
 inconsistencies, fsck runs again with -y. The volume is mounted only
 when the filesystem is consistent.
 A SUMMARY with timings is printed at the end.
+Main steps are stamped with [ YYYY.MM.DD HH:MM:SS ].
 
 Options:
   -h, --help           Show this help and exit.
@@ -72,6 +75,10 @@ MOUNT_RAID_RESULT="not attempted"
 MOUNT_BUFFALO_RESULT="not attempted"
 MOUNT_NFS_RESULT="not attempted"
 MOUNT_EXPORTFS_RESULT="not attempted"
+
+mount_ts() {
+  date '+[ %Y.%m.%d %H:%M:%S ]'
+}
 
 mount_now_ns() {
   LC_ALL=C date +%s.%N 2>/dev/null || date +%s
@@ -189,64 +196,47 @@ run_fsck() {
 local device="$1"
 local return_code=0
 
-echo ; echo "==> ########## run_fsck($device)"
-
-echo "running fsck on $device ..."
+echo "$(mount_ts) fsck start $device"
 
 run_fsck_command "$device" preen
 return_code=$?
-echo "fsck exit code: $return_code (preen)"
 
 if fsck_exit_is_ok "$return_code"; then
   if (( return_code != 0 )); then
-    echo
-    echo "... verifying filesystem after preen repairs"
-    echo
+    echo "$(mount_ts) fsck preen exit $return_code; verifying"
     run_fsck_command "$device" preen
     return_code=$?
-    echo "fsck exit code: $return_code (verify)"
+    echo "$(mount_ts) fsck verify exit $return_code"
     if ! fsck_exit_is_ok "$return_code"; then
-      echo "filesystem still has inconsistencies after preen"
-      echo "<== ########## run_fsck($device)"
+      echo "$(mount_ts) filesystem still has inconsistencies after preen"
       return 1
     fi
   else
-    echo "fsck completed"
+    echo "$(mount_ts) fsck exit 0"
   fi
-  echo "<== ########## run_fsck($device)"
   return 0
 fi
 
-echo
-echo "preen fsck could not repair inconsistencies on $device"
-echo "running repair fsck (-y) to fix them ..."
-echo
+echo "$(mount_ts) fsck preen exit $return_code; starting repair (-y)"
 
 run_fsck_command "$device" repair
 return_code=$?
-echo "fsck exit code: $return_code (repair)"
+echo "$(mount_ts) fsck repair exit $return_code; verifying"
 
 if ! fsck_exit_is_ok "$return_code"; then
-  echo "repair fsck did not leave $device consistent"
-  echo "<== ########## run_fsck($device)"
+  echo "$(mount_ts) repair fsck did not leave $device consistent"
   return 1
 fi
 
-echo
-echo "... verifying filesystem after repair"
-echo
 run_fsck_command "$device" preen
 return_code=$?
-echo "fsck exit code: $return_code (verify)"
+echo "$(mount_ts) fsck verify exit $return_code"
 
 if ! fsck_exit_is_ok "$return_code"; then
-  echo "filesystem still has inconsistencies after repair"
-  echo "<== ########## run_fsck($device)"
+  echo "$(mount_ts) filesystem still has inconsistencies after repair"
   return 1
 fi
 
-echo "fsck repair completed"
-echo "<== ########## run_fsck($device)"
 return 0
 }
 ################################################################################
@@ -262,53 +252,45 @@ mapped="$(printf '%s\n' "$status" | awk -F': *' '/^[[:space:]]*device:/{print $2
 }
 ################################################################################
 mount_fs_master() {
-echo ; echo "==> ########## mount_fs_master($1, $2, $3)"
+echo
+echo "$(mount_ts) ==> mount $2"
 
 local mapper="encrypted_luks_device_$(basename "${1}")"
 local mapper_path="/dev/mapper/${mapper}"
 
 if mountpoint -q "$2"; then
-   echo "$2 is already mounted ... exiting"
+   echo "$(mount_ts) $2 is already mounted"
    MOUNT_LAST_RESULT="already mounted"
-   echo "<== ########## mount_fs_master($1, $2, $3)"
    return
 fi
 
 if luks_mapper_matches_source "$mapper" "$1"; then
-  echo "$mapper is already open for $1; reusing it"
+  echo "$(mount_ts) mapper already open; reusing it"
 elif [[ -b "$mapper_path" ]]; then
-  echo "$mapper_path already exists, but it is not the open LUKS mapping for $1"
-  echo  ; echo "CANNOT MOUNT $1 at $2 !!!!!!!"; echo "exiting ..."
+  echo "$(mount_ts) CANNOT MOUNT $1 at $2: mapper exists for a different device"
   MOUNT_LAST_RESULT="CANNOT MOUNT (mapper mismatch)"
-  echo "<== ########## mount_fs_master($1, $2, $3)"
   return
 else
   if ! echo -n "$PASSWD" | cryptsetup luksOpen "${1}" "$mapper" -d -; then
-    echo  ; echo "CANNOT MOUNT $1 at $2 !!!!!!!"; echo "exiting ..."
+    echo "$(mount_ts) CANNOT MOUNT $1 at $2: luksOpen failed"
     MOUNT_LAST_RESULT="CANNOT MOUNT (luksOpen failed)"
-    echo "<== ########## mount_fs_master($1, $2, $3)"
     return
   fi
 fi
 
 if ! run_fsck "$mapper_path"; then
-  echo
-  echo "CANNOT MOUNT $1 at $2: filesystem is inconsistent and fsck could not repair it"
-  echo "exiting ..."
+  echo "$(mount_ts) CANNOT MOUNT $1 at $2: filesystem is inconsistent and fsck could not repair it"
   MOUNT_LAST_RESULT="CANNOT MOUNT (fsck failed)"
-  echo "<== ########## mount_fs_master($1, $2, $3)"
   return
 fi
 
 if mount -o "$3" "$mapper_path" "${2}"; then
-  echo ; echo "mount of $1 under $2 was SUCCESSFUL" ; echo
+  echo "$(mount_ts) mount $2 SUCCESSFUL"
   MOUNT_LAST_RESULT="SUCCESSFUL"
 else
-  echo ; echo "CANNOT MOUNT $1 at $2 !!!!!!!"; echo "exiting ..."
+  echo "$(mount_ts) CANNOT MOUNT $1 at $2: mount failed"
   MOUNT_LAST_RESULT="CANNOT MOUNT (mount failed)"
 fi
-
-echo "<== ########## mount_fs_master($1, $2, $3)"
 }
 ################################################################################
 maybe_run_smr_disks_timeout() {
@@ -328,7 +310,7 @@ echo "Buffalo enclosure has SMR disks."
 echo "smr-disks-timeout.sh raises disk timeouts so firmware pauses are not treated as disk failures."
 
 if [[ -z "$smr_script" ]]; then
-  echo "smr-disks-timeout.sh was not found; continuing without raising disk timeouts."
+  echo "$(mount_ts) smr-disks-timeout.sh was not found; continuing without raising disk timeouts."
   MOUNT_SMR_RESULT="not found; continued without raising timeouts"
   return
 fi
@@ -343,14 +325,14 @@ fi
 
 case "${answer}" in
   n|N)
-    echo "Skipping smr-disks-timeout.sh."
+    echo "$(mount_ts) Skipping smr-disks-timeout.sh."
     MOUNT_SMR_RESULT="skipped"
     ;;
   *)
-    echo "Running ${smr_script} ..."
+    echo "$(mount_ts) Running ${smr_script} ..."
     mount_processing_begin
     if ! bash "$smr_script" --no_startup_delay; then
-      echo "smr-disks-timeout.sh failed; continuing with mount."
+      echo "$(mount_ts) smr-disks-timeout.sh failed; continuing with mount."
       MOUNT_SMR_RESULT="failed; continued with mount"
     else
       MOUNT_SMR_RESULT="ran ${smr_script}"
@@ -388,20 +370,21 @@ MOUNT_BUFFALO_RESULT="${MOUNT_LAST_RESULT}"
 echo
 "${SCRIPT_DF_BIN:-/bin/df}" -h /encrypted /mnt/luks-buffalo2 /mnt/luks-raidsonic
 
-echo ; echo
-echo "restarting NFS server (service often fails at boot because exported filesystems are not mounted yet)"
-echo "now that they are mounted, restarting the service..."
-echo ; echo
+echo
+echo "$(mount_ts) restarting NFS server"
 if systemctl restart nfs-kernel-server; then
   MOUNT_NFS_RESULT="restarted"
 else
+  echo "$(mount_ts) NFS server restart failed"
   MOUNT_NFS_RESULT="restart failed"
 fi
 
 echo
+echo "$(mount_ts) exportfs -av"
 if exportfs -av; then
   MOUNT_EXPORTFS_RESULT="ok"
 else
+  echo "$(mount_ts) exportfs failed"
   MOUNT_EXPORTFS_RESULT="failed"
 fi
 echo
