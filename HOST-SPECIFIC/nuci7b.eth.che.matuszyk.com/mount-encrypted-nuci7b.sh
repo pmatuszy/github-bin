@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.143657 - mount luks-buffalo2 with SMR-friendly ext4 options (drop writeback/barrier=0/nobh)
 # v. 20261120.090500 - curl/df via SCRIPT_CURL_BIN / SCRIPT_DF_BIN (known path, else type -P)
 # v. 20261006.183955 - disk listing uses /bin/df so a shell df function cannot hide the byte count
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
@@ -7,6 +8,11 @@
 # 2026.10.06 - disk listing uses /bin/df so a shell df function cannot hide the byte count
 # 2026.05.26 - user-facing messages translated from Polish to English
 # 2023.03.27 - v. 0.1 - initial release
+#
+# mount-encrypted-nuci7b.sh
+#
+# Unlock and mount nuci7b encrypted volumes, including SMR buffalo2.
+#
 
 show_help() {
   cat <<EOF
@@ -117,7 +123,8 @@ sleep 1
 mount_fs_master /dev/vg_crypto_20231205/lv_crypto_20231205   /mnt/luks-raid1-A  noatime
 
 # !!! buffalo2 has SMR disks so we mount them differently !!!!
-mount_fs_master /dev/vg_crypto_buffalo2/lv_do_luksa_buffalo2 /mnt/luks-buffalo2 noatime,data=writeback,barrier=0,nobh,errors=remount-ro
+# Keep noatime; lazytime + commit=60 cut random metadata writes. Default data=ordered and barriers stay on.
+mount_fs_master /dev/vg_crypto_buffalo2/lv_do_luksa_buffalo2 /mnt/luks-buffalo2 noatime,lazytime,commit=60,errors=remount-ro
 
 # /mnt/luks-NO-MIRROR SMR !!!!!!
 # mount_fs_master /dev/vg_crypto_20240714_NO-MIRRROR/lv_crypto_20240714_NO-MIRRROR /mnt/luks-NO-MIRROR noatime,data=writeback,barrier=0,nobh,errors=remount-ro
