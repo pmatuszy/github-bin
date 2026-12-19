@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.215639 - camera profile menu uses two-digit numbers so the list is easier to read
 # v. 20261219.214913 - add camera profiles for the phones, cameras, camcorders, and dashcams already handled by rename
 # v. 20261201.105600 - exiftool bar: (N/M this batch, A/B overall) for files that still need a decision
 # v. 20261121.124500 - decide menu: [z] change batch size (extends or shortens the current decide round)
@@ -23,6 +24,7 @@
 # v. 20261115.091000 - Contour profile is Contour+2 only (drop ROAM/GPS generics)
 # v. 20261115.090000 - initial: set Make/Model/Comment camera profiles (Contour, GoPro, 70mai, custom)
 #
+# 2026.12.19 - v. 0.1.19 - Camera profile menu shows two-digit numbers in brackets; --camera still uses profile ids.
 # 2026.12.19 - v. 0.1.18 - Camera profile menu and --camera include the GoPro models, Panasonic HC-X1600,
 #   Samsung, Xiaomi, Motorola, LG V20, Canon, and Nikon bodies already recognised by rename.sh.
 #   Contour+2, generic GoPro, 70mai-A510, and custom stay. Sony stays on custom until a model is named.
@@ -830,16 +832,27 @@ scm_set_profile_from_id() {
   return 1
 }
 
-# Map a menu reply to a profile id. Old keys 1/2/3/4 still select the original rows.
+# Map a menu reply to a profile id. Menu keys are 01..N, then custom; q quits.
+# Profile ids such as panasonic-hc-x1600 still work.
 scm_profile_id_from_choice() {
-  local choice="$1" row pid
+  local choice="$1" row pid n
   case "$choice" in
-    1) printf '%s\n' contour-plus-2; return 0 ;;
-    2) printf '%s\n' gopro; return 0 ;;
-    3) printf '%s\n' 70mai-a510; return 0 ;;
-    4|c|custom) printf '%s\n' custom; return 0 ;;
+    c|custom) printf '%s\n' custom; return 0 ;;
     q) printf '%s\n' q; return 0 ;;
   esac
+  if [[ "$choice" =~ ^[0-9]+$ ]]; then
+    n=$((10#$choice))
+    if (( n >= 1 && n <= ${#SCM_PROFILE_ROWS[@]} )); then
+      row="${SCM_PROFILE_ROWS[n-1]}"
+      printf '%s\n' "${row%%|*}"
+      return 0
+    fi
+    if (( n == ${#SCM_PROFILE_ROWS[@]} + 1 )); then
+      printf '%s\n' custom
+      return 0
+    fi
+    return 1
+  fi
   choice="$(scm_normalize_camera_id "$choice")"
   [[ "$choice" == 70mai ]] && choice="70mai-a510"
   for row in "${SCM_PROFILE_ROWS[@]}"; do
@@ -850,6 +863,11 @@ scm_profile_id_from_choice() {
     fi
   done
   return 1
+}
+
+# Two-digit menu key for profile row index (1-based). Custom is the next number.
+scm_profile_menu_key() {
+  printf '%02d' "$1"
 }
 
 scm_ask_custom_make_model() {
@@ -915,40 +933,42 @@ scm_choose_camera_profile() {
   while true; do
     if declare -F script_arrow_menu >/dev/null 2>&1; then
       menu_items=()
+      local n=0
       for row in "${SCM_PROFILE_ROWS[@]}"; do
-        pid="${row%%|*}"
+        n=$((n + 1))
         label="${row#*|}"
         label="${label%%|*}"
-        menu_items+=("${pid}|${label}")
+        menu_items+=("$(scm_profile_menu_key "$n")|${label}")
       done
-      menu_items+=("custom|Custom Make / Model" "q|Quit")
+      menu_items+=("$(scm_profile_menu_key $((n + 1)))|Custom Make / Model" "q|Quit")
       scm_arrow_menu "" "${menu_items[@]}"
       if [[ -z "${REPLY:-}" ]]; then
-        echo "$(scm_ts) Choose a listed profile id, or q."
+        echo "$(scm_ts) Choose a number from the list, or q."
         continue
       fi
     else
+      local n=0
       for row in "${SCM_PROFILE_ROWS[@]}"; do
-        pid="${row%%|*}"
+        n=$((n + 1))
         label="${row#*|}"
         label="${label%%|*}"
-        echo "  [${pid}] ${label}"
+        echo "  [$(scm_profile_menu_key "$n")] ${label}"
       done
-      echo "  [custom] Custom Make / Model"
+      echo "  [$(scm_profile_menu_key $((n + 1)))] Custom Make / Model"
       echo "  [q] Quit"
       echo
-      printf '%s Camera profile id (no default): ' "$(scm_ts)"
+      printf '%s Camera number (no default): ' "$(scm_ts)"
       scm_prompt_wait_begin
       read -r REPLY || REPLY=""
       scm_prompt_wait_end
       if [[ -z "${REPLY:-}" ]]; then
-        echo "$(scm_ts) Choose a listed profile id, or q."
+        echo "$(scm_ts) Choose a number from the list, or q."
         continue
       fi
     fi
     choice="$(scm_choice "$REPLY")"
     if ! choice="$(scm_profile_id_from_choice "$choice")"; then
-      echo "$(scm_ts) Unknown choice: ${REPLY}. Use a profile id from the list, or q."
+      echo "$(scm_ts) Unknown choice: ${REPLY}. Use a number from the list, or q."
       continue
     fi
     case "$choice" in
@@ -964,7 +984,7 @@ scm_choose_camera_profile() {
         ;;
       *)
         scm_set_profile_from_id "$choice" || continue
-        scm_print_selected "${choice} = ${SCM_CAMERA_LABEL}"
+        scm_print_selected "${REPLY} = ${SCM_CAMERA_LABEL}"
         return 0
         ;;
     esac
