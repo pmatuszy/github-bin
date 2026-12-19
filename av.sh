@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# v. 20261219.200742 - after a launched script finishes, return to the same AV menu row
+#   (menu redraw speed lives in _script_header.sh)
 # v. 20261219.200112 - menu blurbs, ? runs --help and returns to the same row; two-char tags
 # v. 20261209.171902 - trap INT/TERM to restore TTY after Ctrl-C in arrow menu
 # v. 20261116.161500 - Up/Down arrow menu (shared script_arrow_menu); drop dialog
@@ -11,6 +13,8 @@
 # v. 20261115.184000 - two-column menu (Audio/Video | rest); no default selection
 # v. 20261115.183600 - AV menu: list audio/media/video scripts; single-key pick, no Enter
 #
+# 2026.12.19 - v. 0.6.1 - After a launched script finishes, reopen the menu on the same
+#   row (script name). av.sh stays running instead of replacing itself with exec.
 # 2026.12.19 - v. 0.6.0 - Show a short blurb beside each script; [?] runs that script
 #   with --help and returns to the same menu row. Two-char tags (t4/…) select the row.
 # 2026.12.09 - v. 0.5.1 - Restore cursor/echo on Ctrl-C (av.sh does not source the full
@@ -31,14 +35,15 @@
 #
 # Short launcher: show audio / media / video tools beside this script and run one.
 # TTY + shared arrow menu: Up/Down + Enter (tags a1/v2/…); [?] shows --help for
-# the highlighted row and returns there. Otherwise typed two-char keys, no Enter.
+# the highlighted row and returns there. After a launched script finishes, the
+# menu returns to that same row. Otherwise typed two-char keys, no Enter.
 # [q] quits. Typed [?] then a tag shows that script's --help.
 #
 
 set -o nounset
 set -o pipefail
 
-SCRIPT_VERSION="0.6.0"
+SCRIPT_VERSION="0.6.1"
 
 # av.sh only loads the arrow-menu helpers (not the full header), so install a local
 # safety net for Ctrl-C leaving stty -echo / hidden cursor behind.
@@ -440,6 +445,22 @@ av_arrow_choice() {
   return 0
 }
 
+# Run NAME as a child so av.sh can reopen the menu on the same row afterwards.
+# Ctrl-C stops the child; av.sh restores the TTY and returns to the menu.
+av_run_chosen() {
+  local dir="$1"
+  local name="$2"
+  local rc=0
+  shift 2
+
+  trap 'av_tty_cleanup' INT
+  "$dir/$name" "$@"
+  rc=$?
+  trap 'av_tty_cleanup; exit 130' INT
+  av_tty_cleanup
+  return "$rc"
+}
+
 # Show NAME --help, wait for a key, then return to the menu.
 av_show_help_and_wait() {
   local dir="$1"
@@ -470,6 +491,7 @@ List audio / media / video scripts next to this file and run one.
 On a TTY with the shared arrow menu (_script_header.sh):
   Up/Down + Enter to run; tags a1/v2/t4/…; [?] --help for the highlighted row;
   [q] Quit. After --help, any key returns to the same row.
+  After a launched script finishes, the menu returns to that same row.
 
 Otherwise typed keys (no Enter, no default) — two chars after the section letter:
   a1..a9, aa..   audio
@@ -484,7 +506,7 @@ EOF
 }
 
 main() {
-  local dir chosen use_arrows=0
+  local dir chosen use_arrows=0 rc=0
   local -a audio_scripts media_scripts video_scripts tool_scripts
   local -a forward=()
 
@@ -624,7 +646,10 @@ main() {
       exit 1
     fi
     printf 'Running: %s\n' "$chosen"
-    exec "$dir/$chosen" "${forward[@]+"${forward[@]}"}"
+    av_run_chosen "$dir" "$chosen" "${forward[@]+"${forward[@]}"}"
+    rc=$?
+    printf '\nFinished: %s (exit %s)\n' "$chosen" "$rc"
+    (( use_arrows )) || av_build_menu_maps
   done
 }
 
