@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.160200 - refuse an undeployed rc that still execs bash -l after su -c
 # v. 20261122.202500 - also unset CALLER_SCRIPT* before screen (rename still re-execd reboot)
 # v. 20261122.163000 - unset SCRIPT_SELF_* before screen so child shells do not inherit seal env
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
@@ -43,4 +44,19 @@ done
 # later tools e.g. rename.sh re-exec this script and reject their own flags).
 unset SCRIPT_SELF_SEALED SCRIPT_SELF_LIVE_PATH SCRIPT_SELF_SEAL_TMP CALLER_SCRIPT CALLER_SCRIPT_BASENAME 2>/dev/null || true
 
-$(type -fP screen) -c /root/bin/screen-after-the-reboot.rc
+screen_rc=/root/bin/screen-after-the-reboot.rc
+if [[ ! -f "$screen_rc" ]]; then
+  echo "ERROR: missing ${screen_rc}; deploy github-bin first." >&2
+  exit 1
+fi
+if grep -Eq 'exec bash -l' "$screen_rc"; then
+  echo "ERROR: ${screen_rc} still starts leftover bash with 'exec bash -l'." >&2
+  echo "Deploy github-bin, quit the old screen session, then start a new one." >&2
+  exit 1
+fi
+if [[ ! -x /root/bin/screen-podsync.sh ]]; then
+  echo "ERROR: missing /root/bin/screen-podsync.sh; deploy github-bin first." >&2
+  exit 1
+fi
+
+$(type -fP screen) -c "$screen_rc"
