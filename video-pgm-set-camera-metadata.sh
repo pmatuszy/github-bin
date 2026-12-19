@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.230321 - Current/Proposed title row is separated by dashes; titles are coloured when colours are on
 # v. 20261219.225605 - Current/Proposed table uses boxes when installed; plain table otherwise
 # v. 20261219.224200 - per-file camera profile with best guess as default; batch size prompt accepts q to quit
 # v. 20261219.222601 - mismatch menu defaults to Merge; [s] writes Proposed on later files with the same Current
@@ -27,6 +28,8 @@
 # v. 20261115.091000 - Contour profile is Contour+2 only (drop ROAM/GPS generics)
 # v. 20261115.090000 - initial: set Make/Model/Comment camera profiles (Contour, GoPro, 70mai, custom)
 #
+# 2026.12.19 - v. 0.1.23 - The Current / Proposed title row is separated from the tag rows by dashes.
+#   Tag, Current, and Proposed are coloured when terminal colours are on.
 # 2026.12.19 - v. 0.1.22 - The per-file Current / Proposed table is drawn with boxes when that
 #   command is installed. If boxes is missing, root is offered an install; otherwise the same
 #   table is printed without a box.
@@ -1378,12 +1381,39 @@ scm_profile_proposed_tags() {
   return 1
 }
 
+scm_colors_on() {
+  (( ${SCRIPT_USE_COLORS:-0} )) && [[ -n "${SCRIPT_C_G:-}" && -n "${SCRIPT_C_0:-}" ]]
+}
+
+# Print TEXT padded to WIDTH. Colour only the visible title, not the padding.
+scm_print_title_cell() {
+  local text="$1" width="$2"
+  if scm_colors_on; then
+    printf '%s%-*s%s' "$SCRIPT_C_G" "$width" "$text" "$SCRIPT_C_0"
+  else
+    printf '%-*s' "$width" "$text"
+  fi
+}
+
+scm_dash_text() {
+  local width="$1" i out=""
+  (( width < 1 )) && width=1
+  for (( i = 0; i < width; i++ )); do
+    out+="-"
+  done
+  printf '%s' "$out"
+}
+
+scm_dash_line() {
+  scm_dash_text "$1"
+  printf '\n'
+}
+
 scm_print_current_proposed() {
   local prop_make="${1:-}" prop_model="${2:-}" prop_comment="${3:-}"
   local cur_make cur_model cur_comment
-  local w_cur=7 w_prop=8
-  local line
-  local -a lines=()
+  local w_tag=10 w_cur=7 w_prop=8
+  local line inner
   cur_make="$(scm_disp_tag "$SCM_CUR_MAKE")"
   cur_model="$(scm_disp_tag "$SCM_CUR_MODEL")"
   cur_comment="$(scm_disp_tag "$SCM_CUR_COMMENT")"
@@ -1396,27 +1426,35 @@ scm_print_current_proposed() {
   for line in "$prop_make" "$prop_model" "$prop_comment" Proposed; do
     (( ${#line} > w_prop )) && w_prop=${#line}
   done
-  # boxes trims leading spaces, so the boxed table starts with a Tag column.
+
   if (( SCM_USE_BOXES )) && scm_boxes_available; then
-    printf -v line '%-10s %-*s  %s' "Tag" "$w_cur" "Current" "Proposed"
-    lines+=("$line")
-    printf -v line '%-10s %-*s  %s' "Make" "$w_cur" "$cur_make" "$prop_make"
-    lines+=("$line")
-    printf -v line '%-10s %-*s  %s' "Model" "$w_cur" "$cur_model" "$prop_model"
-    lines+=("$line")
-    printf -v line '%-10s %-*s  %s' "Comment" "$w_cur" "$cur_comment" "$prop_comment"
-    lines+=("$line")
-    printf '%s\n' "${lines[@]}" | boxes -a l -d stone
+    inner=$(( 1 + w_tag + 1 + w_cur + 2 + w_prop + 1 ))
+    printf '+%s+\n' "$(scm_dash_text "$inner")"
+    printf '| '
+    scm_print_title_cell "Tag" "$w_tag"
+    printf ' '
+    scm_print_title_cell "Current" "$w_cur"
+    printf '  '
+    scm_print_title_cell "Proposed" "$w_prop"
+    printf ' |\n'
+    scm_dash_line $(( inner + 2 ))
+    printf '| %-10s %-*s  %-*s |\n' "Make" "$w_cur" "$cur_make" "$w_prop" "$prop_make"
+    printf '| %-10s %-*s  %-*s |\n' "Model" "$w_cur" "$cur_model" "$w_prop" "$prop_model"
+    printf '| %-10s %-*s  %-*s |\n' "Comment" "$w_cur" "$cur_comment" "$w_prop" "$prop_comment"
+    printf '+%s+\n' "$(scm_dash_text "$inner")"
   else
-    printf -v line '  %-10s %-*s  %s' "" "$w_cur" "Current" "Proposed"
-    lines+=("$line")
-    printf -v line '  %-10s %-*s  %s' "Make" "$w_cur" "$cur_make" "$prop_make"
-    lines+=("$line")
-    printf -v line '  %-10s %-*s  %s' "Model" "$w_cur" "$cur_model" "$prop_model"
-    lines+=("$line")
-    printf -v line '  %-10s %-*s  %s' "Comment" "$w_cur" "$cur_comment" "$prop_comment"
-    lines+=("$line")
-    printf '%s\n' "${lines[@]}"
+    printf '  '
+    scm_print_title_cell "" 10
+    printf ' '
+    scm_print_title_cell "Current" "$w_cur"
+    printf '  '
+    scm_print_title_cell "Proposed" "$w_prop"
+    printf '\n'
+    printf '  '
+    scm_dash_line $(( 10 + 1 + w_cur + 2 + w_prop ))
+    printf '  %-10s %-*s  %s\n' "Make" "$w_cur" "$cur_make" "$prop_make"
+    printf '  %-10s %-*s  %s\n' "Model" "$w_cur" "$cur_model" "$prop_model"
+    printf '  %-10s %-*s  %s\n' "Comment" "$w_cur" "$cur_comment" "$prop_comment"
   fi
 }
 
