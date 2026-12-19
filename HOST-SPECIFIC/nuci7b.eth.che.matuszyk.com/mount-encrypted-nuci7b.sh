@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.144220 - prompt with timeout to run smr-disks-timeout.sh before mounting Buffalo SMR disks
 # v. 20261219.143657 - mount luks-buffalo2 with SMR-friendly ext4 options (drop writeback/barrier=0/nobh)
 # v. 20261120.090500 - curl/df via SCRIPT_CURL_BIN / SCRIPT_DF_BIN (known path, else type -P)
 # v. 20261006.183955 - disk listing uses /bin/df so a shell df function cannot hide the byte count
@@ -12,6 +13,7 @@
 # mount-encrypted-nuci7b.sh
 #
 # Unlock and mount nuci7b encrypted volumes, including SMR buffalo2.
+# Before vgchange, offer to run smr-disks-timeout.sh for the Buffalo SMR disks.
 #
 
 show_help() {
@@ -19,6 +21,9 @@ show_help() {
 Usage: $(script_live_basename) [-h|--help] [-v|--version] [--no_startup_delay]
 
 mount_fs_master /dev/vg_crypto_raidsonic/lv_do_luksa_raidsonic  /mnt/luks-raidsonic noatime
+
+Before vgchange, asks whether to run smr-disks-timeout.sh because the
+Buffalo enclosure has SMR disks. Default is Yes; timeout is 300 seconds.
 
 Options:
   -h, --help           Show this help and exit.
@@ -111,6 +116,50 @@ fi
 echo "<== ########## mount_fs_master($1, $2, $3)"
 }
 ################################################################################
+maybe_run_smr_disks_timeout() {
+################################################################################
+local smr_script=""
+local answer=""
+local timeout_sec="${SMR_TIMEOUT_PROMPT_SEC:-300}"
+
+if [[ -f "${profile_location_dir:-$HOME}/bin/smr-disks-timeout.sh" ]]; then
+  smr_script="${profile_location_dir:-$HOME}/bin/smr-disks-timeout.sh"
+elif [[ -f /root/bin/smr-disks-timeout.sh ]]; then
+  smr_script="/root/bin/smr-disks-timeout.sh"
+fi
+
+echo
+echo "Buffalo enclosure has SMR disks."
+echo "smr-disks-timeout.sh raises disk timeouts so firmware pauses are not treated as disk failures."
+
+if [[ -z "$smr_script" ]]; then
+  echo "smr-disks-timeout.sh was not found; continuing without raising disk timeouts."
+  return
+fi
+
+if (( ${script_is_run_interactively:-0} )); then
+  read -r -t "$timeout_sec" -n 1 -p "Run smr-disks-timeout.sh before mounting? [Y/n] (timeout ${timeout_sec}s, default Y): " answer || true
+  echo
+else
+  echo "Non-interactive session: running smr-disks-timeout.sh."
+  answer="Y"
+fi
+
+case "${answer}" in
+  n|N)
+    echo "Skipping smr-disks-timeout.sh."
+    ;;
+  *)
+    echo "Running ${smr_script} ..."
+    if ! bash "$smr_script" --no_startup_delay; then
+      echo "smr-disks-timeout.sh failed; continuing with mount."
+    fi
+    ;;
+esac
+}
+################################################################################
+
+maybe_run_smr_disks_timeout
 
 vgchange -a y
 sleep 1
