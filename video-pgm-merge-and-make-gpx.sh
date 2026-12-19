@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.213535 - Panasonic HC-X1600: keep the 20 GB rule when filename or any model tag says HC-X1600
 # v. 20261219.205900 - GoPro clips stay on chapter and size-split paths; a small gap alone does not merge short files
 # v. 20261219.205337 - Panasonic HC-X1600 metadata: offer merge only when the earlier file is over 20 GB and the gap is within ±1 s
 # v. 20261219.200112 - ask to install mp4_merge when it is missing, even if ffmpeg can merge time-chain groups
@@ -191,6 +192,9 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.19 - v. 0.15.189 - Panasonic HC-X1600 stays under the 20 GB rule when the filename
+#   says HC-X1600, or when any Make / Model tag says so. A different first metadata tag no
+#   longer drops the clip back to the ±1 s gap rule, which had offered short clips again.
 # 2026.12.19 - v. 0.15.188 - GoPro clips (rename names such as GoPro_Mission1_Pro, and raw
 #   GXccnnnn chapter files) are not chained by a small start+duration gap. Short clips stay
 #   standalone. GoPro merges still use _part_XX / letter chapters, raw GX chapters, or a
@@ -6636,11 +6640,27 @@ pgm_panasonic_read_meta() {
     return 1
   }
   out="$("$exif" -a -- "$f" 2>/dev/null)" || out=""
+  # Keep every matching tag. The first Model line is not always the camera model,
+  # and a later Device Model Name / Camera Model Name can be HC-X1600.
   manu=$(printf '%s\n' "$out" | awk -F' *: *' '
-    /^Device Manufacturer *:|^Make *:/ { print $2; exit }
+    /^Device Manufacturer *:|^Make *:/ {
+      val=$2
+      for (i=3; i<=NF; i++) val=val " " $i
+      if (tolower(val) ~ /panasonic/) { print val; found=1; exit }
+      if (first=="") first=val
+    }
+    END { if (!found && first!="") print first }
   ')
   model=$(printf '%s\n' "$out" | awk -F' *: *' '
-    /^Device Model Name *:|^Camera Model Name *:|^Model *:/ { print $2; exit }
+    /^Device Model Name *:|^Camera Model Name *:|^Model *:/ {
+      val=$2
+      for (i=3; i<=NF; i++) val=val " " $i
+      key=toupper(val)
+      gsub(/[ -_]/, "", key)
+      if (key ~ /HCX1600/) { print val; found=1; exit }
+      if (first=="") first=val
+    }
+    END { if (!found && first!="") print first }
   ')
   manu="${manu%"${manu##*[![:space:]]}"}"
   model="${model%"${model##*[![:space:]]}"}"
@@ -6659,23 +6679,21 @@ pgm_model_is_hcx1600() {
   [[ "$m" == *HCX1600* ]]
 }
 
-# Panasonic HC-X1600 from metadata. Filename …Panasonic_HC-X1600… is the fallback
-# when exiftool cannot read the file.
+# Panasonic HC-X1600 from metadata or from a rename filename …Panasonic_HC-X1600….
+# The filename still counts when another metadata tag is present. Otherwise a
+# different first Model line skipped the 20 GB rule and the ±1 s HC-X rule
+# offered short clips again.
 pgm_is_panasonic_hcx1600_clip() {
   local f="$1" base
-  if pgm_panasonic_read_meta "$f"; then
-    if [[ "${PGM_PANASONIC_MANU,,}" == *panasonic* ]] && pgm_model_is_hcx1600 "$PGM_PANASONIC_MODEL"; then
-      return 0
-    fi
-    # Metadata was readable and is not this camera.
-    [[ -n "$PGM_PANASONIC_MODEL" ]] && return 1
-  fi
   base="${f##*/}"
   base="${base^^}"
   base="${base// /}"
   base="${base//-/}"
   base="${base//_/}"
-  [[ "$base" == *PANASONIC*HCX1600* ]]
+  [[ "$base" == *PANASONIC*HCX1600* ]] && return 0
+  pgm_panasonic_read_meta "$f" || return 1
+  pgm_model_is_hcx1600 "$PGM_PANASONIC_MODEL" || return 1
+  [[ "${PGM_PANASONIC_MANU,,}" == *panasonic* || -z "$PGM_PANASONIC_MANU" ]]
 }
 
 # Panasonic HC-X handheld from exiftool metadata: Device Manufacturer Panasonic, Device Model Name HC-X….
@@ -6723,7 +6741,8 @@ pgm_panasonic_hcx_pair_blocked() {
     [[ "$min_b" =~ ^[0-9]+$ ]] || min_b=21474836480
     prev_sz=$(file_size_bytes "$prev_f")
     [[ "$prev_sz" =~ ^[0-9]+$ ]] || return 0
-    (( prev_sz > min_b )) && return 1
+    # awk compare: 20 GiB is above 32-bit shell arithmetic.
+    awk -v sz="$prev_sz" -v lim="$min_b" 'BEGIN { exit !(sz+0 > lim+0) }' && return 1
     return 0
   fi
   pgm_is_panasonic_hcx_clip "$prev_f" || pgm_is_panasonic_hcx_clip "$next_f" || return 1
