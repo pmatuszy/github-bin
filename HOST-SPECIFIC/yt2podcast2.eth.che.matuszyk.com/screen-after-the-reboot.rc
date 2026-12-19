@@ -13,7 +13,9 @@ screen -t iostat                                              3 iostat --no-colo
 # screen -t "bmon -p eth0"                                      4 bmon -p ens32
 screen -t "jproc-watch.sh"                                    5 /bin/bash -c    /root/bin/jproc-watch.sh
 screen -t "check-forever-for-lighttpd-config-file-change.sh"  6 /bin/bash -c    check-forever-for-lighttpd-config-file-change.sh
-screen -t "podsync"                                           7 su - podsync -c '/bin/bash -lc "/home/podsync/bin/feeds-start.sh; exec bash -l"'
+# Keep a login shell after feeds-start. Do not exec bash from `su -c`: that leftover
+# shell is not the TTY foreground group, so bash prints "no job control" errors.
+screen -t "podsync"                                           7 /bin/bash -c    'su - podsync -c "/home/podsync/bin/feeds-start.sh"; exec su - podsync'
 screen -t "monitoruj-youtube-dl.sh"                           8 /bin/bash -c    "/root/bin/monitoruj-youtube-dl.sh"
 screen -t "nyx (tor)"                                         9 /usr/bin/nyx
 screen -t "dmesg-tail.sh"                                     10 /bin/bash -c  /root/bin/dmesg-tail.sh
