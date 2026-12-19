@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.193833 - user-facing time-chain / gap-review labels instead of Contour chain and suspect
 # v. 20261211.100607 - progress while checking orphan merges and building the 70mai journey table after the plan
 # v. 20261211.095704 - 70mai: offer delete of leftover NO*/EV* under existing merges; do not chain when end→start hole ≥5s
 # v. 20261204.075500 - Panasonic HC-X camcorder clips (…_Panasonic_HC-X….MP4): suggest merging only when the gap to the adjacent clip is between -1 s and +1 s (inclusive)
@@ -187,6 +188,10 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.19 - v. 0.15.185 - User-facing plan, progress, and prompt text says time-chain / gap review
+#   instead of Contour chain / Contour suspect, because the same start+duration grouping
+#   also covers GoPro, Panasonic, 70mai, and other labelled clips. Contour+2 remains a
+#   camera/filename label where that is the actual name.
 # 2026.12.11 - v. 0.15.184 - After the standalone list, show rewriting progress while scanning
 #   merged outputs for missing input chapters (orphan check) and while ffprobe-building the
 #   70mai journey table, so a large folder no longer looks hung. Leftover-delete offer prints
@@ -591,16 +596,16 @@ Merge behaviour:
     duration chains: YYYYMMDD_HHMMSS.mp4, YYYYMMDD_HHMMSS_NVenc_….mp4, rename.sh
     Contour+2 (YYYYMMDD_HHMMSS_-_-_Contour+2 / legacy Contour_2), and other
     rename.sh labelled names (e.g. …_-_kgp_-_do_Artura_…).     A small start+duration gap is enough to consider a pair (labels need not match).
-    File size is not used (only a 10 MiB floor). Contour stop slack: next start from
-    30s early to 12s after the previous end (confident). Gaps of 13–45s are *suspect*
-    review candidates (default Preview joins). Other non-Contour singles with the same
+    File size is not used (only a 10 MiB floor). Time-chain stop slack: next start from
+    30s early to 12s after the previous end (confident). Gaps of 13–45s are gap-review
+    candidates (default Preview joins). Other singles that are not time-chain names, with the same
     small gaps are also offered, except 70mai NO*/EV* clips (those stay with the
     dashcam journey pass so front and back are not paired). A shorter clip does not chain into one at least twice
     as long (short must not lead a much longer chapter). Existing Contour half-merges
     (…_Contour_concat_parts_AA-BB.mp4) can chain with later Contour chapters; the
     new output extends the part range (01-02 + next → 01-03) instead of replacing
     the half-merge. Merge INPUT lines show the gap to the next file on the same
-    line. Contour groups merge with ffmpeg concat (-c copy), not mp4_merge. If
+    line. Time-chain groups merge with ffmpeg concat (-c copy), not mp4_merge. If
     picture matches but audio/time_base differ, offer remux (video copy + AAC +
     unified time_base) then concat. Output: YYYYMMDD_HHMMSS_Contour_concat_parts_01-NN.mp4
     (classic Contour) or first-clip stem _concat_parts_01-NN.mp4 (labelled / small-gap).
@@ -650,7 +655,7 @@ Merge behaviour:
     [e]
     (groups with 3+ files) edits the suggestion: keep a subset by numbe
     (e.g. 1-2) or drop the last file, then asks again for the trimmed group.
-    Contour suspect review also defaults to [1] Preview joins until previewed.
+    Gap review also defaults to [1] Preview joins until previewed.
     Files in a group, and the groups themselves, are ordered oldest to newest
     (filename YYYYMMDD_HHMMSS when present, otherwise filesystem mtime) before that
     prompt. After the input and output lists, a boxed summary shows how many files
@@ -743,17 +748,17 @@ Environment:
                           prev start + ffprobe duration (default: 180).
   PGM_SIZE_SPLIT_TIME_TOLERANCE_SEC
                           For size-split (no _part_XX) chains: same check (default: 2).
-  PGM_CONTOUR_MIN_BYTES   Minimum size for a Contour chainable clip (default 10 MiB).
+  PGM_CONTOUR_MIN_BYTES   Minimum size for a time-chain clip (default 10 MiB).
                           File size is otherwise ignored (bare / _NVenc_ / Contour+2).
   PGM_CONTOUR_TIME_TOLERANCE_SEC / PGM_CONTOUR_TIME_MAX_STOP_SEC
-                          Contour confident chain: next start vs prev start + duration
+                          Time-chain confident links: next start vs prev start + duration
                           may be this many seconds early (default 30) or late (default 12).
   PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC
-                          Contour suspect review window upper bound in seconds afte
+                          Gap-review window upper bound in seconds after
                           expected chapter end (default 45). Gaps from
                           MAX_STOP+1 … this value are listed for manual check.
   PGM_CONTOUR_SHORT_LEAD_RATIO
-                          Refuse Contour chain when prev duration < ratio × next
+                          Refuse a time-chain link when prev duration < ratio × next
                           duration (default 0.5). Stops a short clip leading into a
                           much longer chapter (e.g. after a quick battery change).
   PGM_DASHCAM_MAX_GAP_SEC Max seconds between 70mai clip start times (default: 90).
@@ -3568,7 +3573,7 @@ pgm_format_gap_to_next_note() {
     if (( delta >= -tol && delta <= max_stop )); then
       band="confident"
     elif (( delta > max_stop && delta <= suspect_max )); then
-      band="suspect"
+      band="review"
     fi
   fi
   if [[ -n "$band" ]]; then
@@ -4785,7 +4790,7 @@ merge_group_assert_codecs() {
     echo >&2
     if group_prefers_ffmpeg_concat "${files[@]}" 2>/dev/null \
       && merge_group_video_unifyable "${files[@]}" 2>/dev/null; then
-      echo "$(pgm_ts) Picture matches; Contour can remux (video copy + AAC + unify time_base) then concat." >&2
+      echo "$(pgm_ts) Picture matches; time-chain can remux (video copy + AAC + unify time_base) then concat." >&2
     else
       echo "$(pgm_ts) Merge only matching families (e.g. all *_NVenc_* or all HandBrake). Mixed pairs need ffmpeg, not mp4_merge." >&2
     fi
@@ -6856,7 +6861,7 @@ contour_print_suspect_review() {
   local i n delta gap_txt
   n=${#files[@]}
   (( n >= 1 )) || return 0
-  echo "    Contour review:"
+  echo "    Gap review:"
   for (( i = 0; i < n; i++ )); do
     if (( i < n - 1 )); then
       delta=$(contour_chapter_time_delta "${files[i]}" "${files[i + 1]}" 2>/dev/null) || delta=""
@@ -7013,7 +7018,7 @@ pgm_ffmpeg_concat_copy_files() {
   (( ${#files[@]} >= 2 )) || return 1
   [[ -n "$out" ]] || return 1
   if ! command -v ffmpeg >/dev/null 2>&1; then
-    echo "$(pgm_ts) ffmpeg not found — Contour chapters need ffmpeg concat (mp4_merge cannot merge them safely)." >&2
+    echo "$(pgm_ts) ffmpeg not found — time-chain groups need ffmpeg concat (mp4_merge cannot merge them safely)." >&2
     return 1
   fi
   list=$(mktemp "${TMPDIR:-/tmp}/pgm_ffmpeg_concat.XXXXXX.txt") || return 1
@@ -7034,7 +7039,7 @@ pgm_ffmpeg_concat_copy_files() {
   if (( ntrim > 0 )); then
     echo "$(pgm_ts) Using ffmpeg concat copy (70mai: ${ntrim} clip end(s) cut where an EV clip repeats the picture)…"
   else
-    echo "$(pgm_ts) Using ffmpeg concat copy (Contour or MP3-audio chapters; mp4_merge breaks HandBrake HEVC+MP3)…"
+    echo "$(pgm_ts) Using ffmpeg concat copy (time-chain or MP3-audio chapters; mp4_merge breaks HandBrake HEVC+MP3)…"
   fi
   for (( i = 0; i < ${#files[@]}; i++ )); do
     f="${files[$i]}"
@@ -7098,7 +7103,7 @@ build_contour_size_split_groups() {
   local last_prog=-1
   while (( i < n )); do
     if (( i != last_prog )); then
-      pgm_progress_update "Contour chain" "$((i + 1))" "$n" "${singles[i]}"
+      pgm_progress_update "Time-chain" "$((i + 1))" "$n" "${singles[i]}"
       last_prog=$i
     fi
     if is_contour_chainable_segment "${singles[i]}"; then
@@ -7113,7 +7118,7 @@ build_contour_size_split_groups() {
       f="${singles[i]}"
       base="${f##*/}"
       if (( i != last_prog )); then
-        pgm_progress_update "Contour chain" "$((i + 1))" "$n" "$f"
+        pgm_progress_update "Time-chain" "$((i + 1))" "$n" "$f"
         last_prog=$i
       fi
       contour_link_basename_parse "$base" || break
@@ -7186,7 +7191,7 @@ build_contour_suspect_groups() {
   local last_prog=-1
   while (( i < n )); do
     if (( i != last_prog )); then
-      pgm_progress_update "Contour suspect" "$((i + 1))" "$n" "${pool[i]}"
+      pgm_progress_update "Gap review" "$((i + 1))" "$n" "${pool[i]}"
       last_prog=$i
     fi
     if is_contour_chainable_segment "${pool[i]}"; then
@@ -7200,7 +7205,7 @@ build_contour_suspect_groups() {
       f="${pool[i]}"
       base="${f##*/}"
       if (( i != last_prog )); then
-        pgm_progress_update "Contour suspect" "$((i + 1))" "$n" "$f"
+        pgm_progress_update "Gap review" "$((i + 1))" "$n" "$f"
         last_prog=$i
       fi
       contour_link_basename_parse "$base" || break
@@ -7215,7 +7220,7 @@ build_contour_suspect_groups() {
       break
     done
     if contour_suspect_run_valid "${run[@]}"; then
-      note=$(contour_suspect_gap_note "${run[@]}" 2>/dev/null) || note="suspect gap"
+      note=$(contour_suspect_gap_note "${run[@]}" 2>/dev/null) || note="review gap"
       CONTOUR_SUSPECT_BLOBS+=("$(printf '%s\n' "${run[@]}")")
       CONTOUR_SUSPECT_NOTES+=("$note")
     fi
@@ -7336,7 +7341,7 @@ build_small_gap_suspect_groups() {
   local last_prog=-1
   while (( i < n )); do
     if (( i != last_prog )); then
-      pgm_progress_update "Small-gap suspect" "$((i + 1))" "$n" "${pool[i]}"
+      pgm_progress_update "Small-gap review" "$((i + 1))" "$n" "${pool[i]}"
       last_prog=$i
     fi
     if is_small_gap_chainable_segment "${pool[i]}"; then
@@ -7349,7 +7354,7 @@ build_small_gap_suspect_groups() {
     while (( i < n )); do
       f="${pool[i]}"
       if (( i != last_prog )); then
-        pgm_progress_update "Small-gap suspect" "$((i + 1))" "$n" "$f"
+        pgm_progress_update "Small-gap review" "$((i + 1))" "$n" "$f"
         last_prog=$i
       fi
       if ! pgm_timestamps_within_suspect_ceiling "${run[-1]}" "$f"; then
@@ -7363,7 +7368,7 @@ build_small_gap_suspect_groups() {
       break
     done
     if small_gap_suspect_run_valid "${run[@]}"; then
-      note="small-gap suspect"
+      note="small-gap review"
       CONTOUR_SUSPECT_BLOBS+=("$(printf '%s\n' "${run[@]}")")
       CONTOUR_SUSPECT_NOTES+=("$note")
     fi
@@ -9954,7 +9959,7 @@ print_group_plan() {
     done
   fi
   if (( contour_groups > 0 )); then
-    echo "Merge candidates (Contour bare/_NVenc_/Contour+2 / rename labels; small start+duration gap ≤${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12}s after chapter end; short↛long ratio ${PGM_CONTOUR_SHORT_LEAD_RATIO:-0.5}; size ignored aside from ${PGM_CONTOUR_MIN_BYTES:-10485760} B floor):"
+    echo "Merge candidates (time-chain; bare/_NVenc_/Contour+2 / rename labels; small start+duration gap ≤${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12}s after chapter end; short↛long ratio ${PGM_CONTOUR_SHORT_LEAD_RATIO:-0.5}; size ignored aside from ${PGM_CONTOUR_MIN_BYTES:-10485760} B floor):"
     gidx=0
     for blob in "${GROUP_BLOBS[@]}"; do
       group_files_to_array "$blob" files
@@ -9962,7 +9967,7 @@ print_group_plan() {
       group_is_contour_size_split "${files[@]}" || continue
       (( gidx++ )) || true
       out_name=$(group_output_file "${files[@]}")
-      local contour_kind="Contour" sid=""
+      local contour_kind="time-chain" sid=""
       sid=$(contour_chain_session_id_from_basename "${files[0]##*/}" 2>/dev/null) || sid=contour
       [[ "$sid" == contour ]] || contour_kind="same-label"
       if [[ -e "$out_name" ]]; then
@@ -9979,7 +9984,7 @@ print_group_plan() {
   fi
   contour_suspect_groups=${#CONTOUR_SUSPECT_BLOBS[@]}
   if (( contour_suspect_groups > 0 )); then
-    echo "Possible Contour merges (review — gap $(( ${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12} + 1 ))–${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45}s after chapter end; default Preview joins, not auto-merged):"
+    echo "Gap-review candidates (gap $(( ${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12} + 1 ))–${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45}s after chapter end; default Preview joins, not auto-merged):"
     gidx=0
     for i in "${!CONTOUR_SUSPECT_BLOBS[@]}"; do
       blob="${CONTOUR_SUSPECT_BLOBS[$i]}"
@@ -9988,10 +9993,10 @@ print_group_plan() {
       (( gidx++ )) || true
       out_name=$(group_output_file "${files[@]}")
       if [[ -e "$out_name" ]]; then
-        printf '  [suspect %d/%d] %d clips → %s  (already merged)\n' \
+        printf '  [gap review %d/%d] %d clips → %s  (already merged)\n' \
           "$gidx" "$contour_suspect_groups" "${#files[@]}" "$out_name"
       else
-        printf '  [suspect %d/%d] %d clips → %s\n' \
+        printf '  [gap review %d/%d] %d clips → %s\n' \
           "$gidx" "$contour_suspect_groups" "${#files[@]}" "$out_name"
       fi
       contour_print_suspect_review "${files[@]}"
@@ -10001,7 +10006,7 @@ print_group_plan() {
     done
   fi
   if (( small_gap_groups > 0 )); then
-    echo "Merge candidates (small start+duration gap ≤${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12}s; non-Contour names):"
+    echo "Merge candidates (small start+duration gap ≤${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12}s; other names):"
     gidx=0
     for blob in "${GROUP_BLOBS[@]}"; do
       group_files_to_array "$blob" files
@@ -10186,7 +10191,7 @@ print_group_plan() {
       fi
     done
     echo "      Gap (days d, hours h, minutes m, seconds s) = start of the next clip minus the end of this clip;"
-    echo "      a leading - means they overlap. Contour/small-gap chains use ≤${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12} s"
+    echo "      a leading - means they overlap. Time-chain/small-gap chains use ≤${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12} s"
     echo "      (up to ${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45} s is offered for review)."
     echo "      For 70mai NO*/EV*, journeys need sequence +1 and ~50–90 s between starts (not this gap alone)."
     echo "      If the next file is already in a merge group, this standalone is only the neighbour before that group."
@@ -10219,8 +10224,8 @@ print_group_plan() {
   (( part_groups > 0 )) && breakdown+="${breakdown:+, }${part_groups} _part_XX"
   (( raw_gopro_groups > 0 )) && breakdown+="${breakdown:+, }${raw_gopro_groups} GoPro chapter"
   (( size_split_groups > 0 )) && breakdown+="${breakdown:+, }${size_split_groups} size-split"
-  (( contour_groups > 0 )) && breakdown+="${breakdown:+, }${contour_groups} Contour"
-  (( contour_suspect_groups > 0 )) && breakdown+="${breakdown:+, }${contour_suspect_groups} Contour suspect"
+  (( contour_groups > 0 )) && breakdown+="${breakdown:+, }${contour_groups} time-chain"
+  (( contour_suspect_groups > 0 )) && breakdown+="${breakdown:+, }${contour_suspect_groups} gap review"
   (( small_gap_groups > 0 )) && breakdown+="${breakdown:+, }${small_gap_groups} small-gap"
   (( dashcam_groups > 0 )) && breakdown+="${breakdown:+, }${dashcam_groups} 70mai journey"
   if [[ -n "$breakdown" ]]; then
@@ -10229,7 +10234,7 @@ print_group_plan() {
     echo "$(pgm_ts) Summary: ${mergeable} merge group(s), ${standalone} standalone file(s), ${PGM_ORPHAN_CONCAT_COUNT} merged output(s) without input chapters."
   fi
   if (( contour_suspect_groups > 0 )); then
-    echo "$(pgm_ts) Contour suspect groups are listed for review (not counted in mergeable above until you choose Merge)."
+    echo "$(pgm_ts) Gap-review groups are listed for review (not counted in mergeable above until you choose Merge)."
   fi
   echo
 }
@@ -11014,7 +11019,7 @@ run_merge_group() {
 
   if (( needs_norm )); then
     if ! group_prefers_ffmpeg_concat "${files[@]}"; then
-      echo "$(pgm_ts) Remux+concat is only for Contour (ffmpeg) groups." >&2
+      echo "$(pgm_ts) Remux+concat is only for time-chain (ffmpeg) groups." >&2
       return 1
     fi
     prompt_contour_normalize_merge "${files[@]}"
@@ -11086,7 +11091,7 @@ run_merge_group() {
     rc=$?
   else
     if [[ "$merger" == "__ffmpeg_concat_only__" ]]; then
-      echo "$(pgm_ts) This group needs mp4_merge, but only ffmpeg Contour-merge mode is available." >&2
+      echo "$(pgm_ts) This group needs mp4_merge, but only ffmpeg time-chain mode is available." >&2
       rc=1
     else
       "${merger}" "${files[@]}" --out "${write_path}"
@@ -11320,10 +11325,10 @@ prompt_merge_group_action() {
   REPLY=skip
   if [[ "${PGM_MERGE_GROUP_IS_CONTOUR_SUSPECT:-0}" == 1 ]]; then
     contour_suspect=1
-    suspect_note="${PGM_MERGE_GROUP_CONTOUR_SUSPECT_NOTE:-suspect gap}"
+    suspect_note="${PGM_MERGE_GROUP_CONTOUR_SUSPECT_NOTE:-review gap}"
   elif group_is_contour_suspect "${files[@]}" 2>/dev/null; then
     contour_suspect=1
-    suspect_note=$(contour_suspect_gap_note "${files[@]}" 2>/dev/null) || suspect_note="suspect gap"
+    suspect_note=$(contour_suspect_gap_note "${files[@]}" 2>/dev/null) || suspect_note="review gap"
   fi
   if group_is_dashcam "${files[@]}"; then
     mapfile -t short_rows < <(dashcam_short_clip_rows "${files[@]}" || true)
@@ -11346,7 +11351,7 @@ prompt_merge_group_action() {
   fi
   if (( DO_YES )); then
     if (( contour_suspect )) && (( ! complete )) && (( ! output_exists )); then
-      echo "$(pgm_ts) Contour suspect group — skipping under -y (review manually): ${suspect_note}"
+      echo "$(pgm_ts) Gap-review group — skipping under -y (review manually): ${suspect_note}"
       REPLY=skip
       return 0
     fi
@@ -11367,7 +11372,7 @@ prompt_merge_group_action() {
   fi
   if (( MERGE_ALL_REMAINING )); then
     if (( contour_suspect )) && (( ! complete )) && (( ! output_exists )); then
-      echo "$(pgm_ts) Contour suspect group — not included in merge-all (review): ${suspect_note}"
+      echo "$(pgm_ts) Gap-review group — not included in merge-all (review): ${suspect_note}"
       REPLY=skip
       return 0
     fi
@@ -11483,7 +11488,7 @@ prompt_merge_group_action() {
   else
     if (( contour_suspect )); then
       local -a suspect_menu=()
-      echo "$(pgm_ts) Contour suspect review (${suspect_note}). Not a confident chapter chain."
+      echo "$(pgm_ts) Gap review (${suspect_note}). Not a confident chapter chain."
       if [[ "${PGM_MERGE_GROUP_NEEDS_NORMALIZE:-0}" == 1 ]]; then
         echo "$(pgm_ts) Also: audio/time_base differ — preview joins before remuxing."
       fi
@@ -11496,9 +11501,9 @@ prompt_merge_group_action() {
         "1|Preview joins first (recommended) — ${join_hint}"
       )
       if [[ "${PGM_MERGE_GROUP_NEEDS_NORMALIZE:-0}" == 1 ]]; then
-        suspect_menu+=( "m|Remux (video copy + AAC) then merge this suspected group" )
+        suspect_menu+=( "m|Remux (video copy + AAC) then merge this gap-review group" )
       else
-        suspect_menu+=( "m|Merge this suspected Contour group" )
+        suspect_menu+=( "m|Merge this gap-review group" )
       fi
       suspect_menu+=( "n|Skip — leave separate" )
       if (( ${#files[@]} >= 3 )); then
@@ -11512,7 +11517,7 @@ prompt_merge_group_action() {
           suspect_def=m
         fi
         echo
-        pgm_print_question "Contour suspect — group ${group_num}/${group_total}"
+        pgm_print_question "Gap review — group ${group_num}/${group_total}"
         pgm_arrow_menu "$suspect_def" "${suspect_menu[@]}"
         choice="${REPLY,,}"
         case "$choice" in
@@ -11768,13 +11773,13 @@ show_merge_group_detail() {
   output_file=$(group_output_file "${files[@]}")
   echo
   if [[ "${PGM_MERGE_GROUP_IS_CONTOUR_SUSPECT:-0}" == 1 ]]; then
-    suspect_note="${PGM_MERGE_GROUP_CONTOUR_SUSPECT_NOTE:-suspect gap}"
-    echo "=== Merge group ${group_num} of ${group_total} (${#files[@]} parts) — Contour SUSPECT (${suspect_note}) ==="
+    suspect_note="${PGM_MERGE_GROUP_CONTOUR_SUSPECT_NOTE:-review gap}"
+    echo "=== Merge group ${group_num} of ${group_total} (${#files[@]} parts) — GAP REVIEW (${suspect_note}) ==="
   else
     echo "=== Merge group ${group_num} of ${group_total} (${#files[@]} parts) ==="
   fi
   if [[ "${PGM_MERGE_GROUP_NEEDS_NORMALIZE:-0}" == 1 ]]; then
-    echo "  Note: audio/time_base differ — Contour remux candidate (video copy + AAC + unify time_base)."
+    echo "  Note: audio/time_base differ — time-chain remux candidate (video copy + AAC + unify time_base)."
     echo "  Tip: press [1] to preview joins first; remux only if the scene looks continuous."
   fi
   print_merge_group_io_block "$output_file" "${files[@]}"
@@ -11955,7 +11960,7 @@ do_merge() {
   merger=$(find_merger) || {
     # Contour-only folders can merge with ffmpeg; GoPro still needs mp4_merge.
     if command -v ffmpeg >/dev/null 2>&1; then
-      echo "$(pgm_ts) mp4_merge not found — Contour groups can still merge via ffmpeg concat."
+      echo "$(pgm_ts) mp4_merge not found — Time-chain groups can still merge via ffmpeg concat."
       merger="__ffmpeg_concat_only__"
     else
       mp4_merge_print_not_found_help
@@ -12036,7 +12041,7 @@ do_merge() {
     group_files_to_array "$blob" files
     if (( ${#files[@]} >= 2 )); then
       if [[ "$merger" == "__ffmpeg_concat_only__" ]] && ! group_prefers_ffmpeg_concat "${files[@]}"; then
-        echo "$(pgm_ts) Skipping non-Contour group (mp4_merge not installed; Contour uses ffmpeg only)."
+        echo "$(pgm_ts) Skipping group that needs mp4_merge (mp4_merge not installed; time-chain uses ffmpeg only)."
         echo
         continue
       fi
@@ -12076,26 +12081,26 @@ do_merge() {
     done
     (( all_here )) || continue
     if ! command -v ffmpeg >/dev/null 2>&1; then
-      echo "$(pgm_ts) Skipping Contour suspect group (ffmpeg required)."
+      echo "$(pgm_ts) Skipping gap-review group (ffmpeg required)."
       echo
       continue
     fi
     if merge_group_codecs_match "${files[@]}"; then
       mergeable_blobs+=("$blob")
-      mergeable_suspect_notes+=("${CONTOUR_SUSPECT_NOTES[$si]:-suspect gap}")
+      mergeable_suspect_notes+=("${CONTOUR_SUSPECT_NOTES[$si]:-review gap}")
       mergeable_normalize+=("0")
     elif merge_group_video_unifyable "${files[@]}"; then
-      echo "$(pgm_ts) Contour suspect: picture matches; audio/time_base differ — remux+concat available."
+      echo "$(pgm_ts) Gap review: picture matches; audio/time_base differ — remux+concat available."
       merge_group_print_fingerprint_table "${files[@]}" || true
       echo
       mergeable_blobs+=("$blob")
-      mergeable_suspect_notes+=("${CONTOUR_SUSPECT_NOTES[$si]:-suspect gap}")
+      mergeable_suspect_notes+=("${CONTOUR_SUSPECT_NOTES[$si]:-review gap}")
       mergeable_normalize+=("1")
     else
       merge_group_assert_codecs "${files[@]}" || true
       (( codec_skip++ )) || true
       PGM_RUN_CODEC_SKIP_GROUPS=$(( ${PGM_RUN_CODEC_SKIP_GROUPS:-0} + 1 ))
-      echo "$(pgm_ts) Skipping Contour suspect group (incompatible tracks)."
+      echo "$(pgm_ts) Skipping gap-review group (incompatible tracks)."
       echo
     fi
   done
@@ -12109,7 +12114,7 @@ do_merge() {
     fi
     if (( ! DASHCAM_OFFER_SAID )); then
       echo "$(pgm_ts) No multi-part chapter groups to merge."
-      echo "$(pgm_ts) Tip: sequential GoPro clips (_part_01… with chaining timestamps, bare _Timelapse chapters without _part_XX, YYYYMMDD_HHMMSS_… ~4 GB / ~12 GB, Contour bare/_NVenc_/Contour+2 by start+duration, a/b/c letter suffixes, or 70mai NOYYYYMMDD-HHMMSS-NNNNNNX journeys) may be mergeable chapters."
+      echo "$(pgm_ts) Tip: sequential GoPro clips (_part_01… with chaining timestamps, bare _Timelapse chapters without _part_XX, YYYYMMDD_HHMMSS_… ~4 GB / ~12 GB, time-chain bare/_NVenc_/Contour+2 by start+duration, a/b/c letter suffixes, or 70mai NOYYYYMMDD-HHMMSS-NNNNNNX journeys) may be mergeable chapters."
       echo "$(pgm_ts) Or name the files on the command line to force a merge in that order."
     fi
     return 0
@@ -12154,7 +12159,7 @@ do_merge() {
       [[ -f "$f" ]] || { inputs_ok=0; break; }
     done
     if (( ! inputs_ok )); then
-      echo "$(pgm_ts) Skipping group — input chapter(s) no longer present (often after a prior Contour merge)."
+      echo "$(pgm_ts) Skipping group — input chapter(s) no longer present (often after a prior time-chain merge)."
       echo
       continue
     fi
