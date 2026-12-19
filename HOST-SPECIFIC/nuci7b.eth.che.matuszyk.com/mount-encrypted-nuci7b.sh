@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.153154 - skip password when both targets are mounted; add --dismount/-d
 # v. 20261219.152642 - stamp only the main mount, fsck, SMR, NFS, and exportfs steps
 # v. 20261219.150315 - print end-of-run SUMMARY with timings like the other scripts
 # v. 20261219.145445 - repair fsck inconsistencies with -y and refuse mount if they remain
@@ -22,11 +23,13 @@
 # Repair filesystem inconsistencies before mount; refuse to mount if they remain.
 # Print a SUMMARY with timings at the end of the run.
 # Stamp only the main steps with [ YYYY.MM.DD HH:MM:SS ].
+# Skip the password when /mnt/luks-raid1-A and /mnt/luks-buffalo2 are already mounted.
+# --dismount / -d umounts those targets, closes LUKS, and deactivates their LV/VG.
 #
 
 show_help() {
   cat <<EOF
-Usage: $(script_live_basename) [-h|--help] [-v|--version] [--no_startup_delay]
+Usage: $(script_live_basename) [-h|--help] [-v|--version] [-d|--dismount] [--no_startup_delay]
 
 mount_fs_master /dev/vg_crypto_raidsonic/lv_do_luksa_raidsonic  /mnt/luks-raidsonic noatime
 
@@ -37,11 +40,18 @@ inconsistencies, fsck runs again with -y. The volume is mounted only
 when the filesystem is consistent.
 A SUMMARY with timings is printed at the end.
 Main steps are stamped with [ YYYY.MM.DD HH:MM:SS ].
+If /mnt/luks-raid1-A and /mnt/luks-buffalo2 are already mounted, the
+password, SMR prompt, and vgchange are skipped.
+
+--dismount / -d umounts those two targets, closes their LUKS mappers,
+and deactivates their LV and VG. Other volume groups stay active.
+A busy umount stops that volume and leaves its mapper and VG open.
 
 Options:
   -h, --help           Show this help and exit.
   -v, --version        Print script version and exit.
   --history            Print script changelog from the header and exit.
+  -d, --dismount       Umount, close LUKS, and deactivate the target LV/VG.
   --no_startup_delay   Skip random startup delay (recommended for cron).
 EOF
 }
@@ -58,11 +68,14 @@ done
 MOUNT_SCRIPT_START_NS="$(LC_ALL=C date +%s.%N 2>/dev/null || date +%s)"
 . "${profile_location_dir:-$HOME}/bin/_script_header.sh" "${HEADER_EXTRA_ARGS[@]}"
 
+DO_DISMOUNT=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     -h|--help) show_help; exit 0 ;;
     -v|--version) print_version_banner; exit 0 ;;
     --history) print_script_history; exit 0 ;;
+    -d|--dismount) DO_DISMOUNT=1; shift ;;
+    --no_startup_delay) shift ;;
     *) break ;;
   esac
 done
@@ -70,11 +83,13 @@ done
 MOUNT_PROCESSING_SEC=0
 MOUNT_PROC_MARK=""
 MOUNT_SUMMARY_DONE=0
+MOUNT_MODE="mount"
 MOUNT_SMR_RESULT="not started"
 MOUNT_RAID_RESULT="not attempted"
 MOUNT_BUFFALO_RESULT="not attempted"
 MOUNT_NFS_RESULT="not attempted"
 MOUNT_EXPORTFS_RESULT="not attempted"
+PASSWD=""
 
 mount_ts() {
   date '+[ %Y.%m.%d %H:%M:%S ]'
@@ -138,6 +153,7 @@ mount_print_summary() {
     mount_summary_kv "Script" "$(script_live_basename 2>/dev/null || basename -- "$0")"
     mount_summary_kv "Version" "${SCRIPT_VERSION_NUMBER:-unknown}"
   fi
+  mount_summary_kv "Mode" "${MOUNT_MODE}"
   mount_summary_kv "SMR timeouts" "${MOUNT_SMR_RESULT}"
   mount_summary_kv "/mnt/luks-raid1-A" "${MOUNT_RAID_RESULT}"
   mount_summary_kv "/mnt/luks-buffalo2" "${MOUNT_BUFFALO_RESULT}"
@@ -148,7 +164,11 @@ mount_print_summary() {
   mount_summary_kv "Started" "$(mount_format_wall_clock "${MOUNT_SCRIPT_START_NS}")"
   mount_summary_kv "Finished" "$(date '+%Y.%m.%d %H:%M:%S')"
   mount_summary_kv "Total wall time" "$(mount_format_duration_sec "${total_sec}")"
-  mount_summary_kv "Processing time" "$(mount_format_duration_sec "${MOUNT_PROCESSING_SEC:-0}")  (SMR setup, vgchange, unlock, fsck, mount, NFS)"
+  if [[ "$MOUNT_MODE" == dismount ]]; then
+    mount_summary_kv "Processing time" "$(mount_format_duration_sec "${MOUNT_PROCESSING_SEC:-0}")  (umount, luksClose, LV/VG, NFS)"
+  else
+    mount_summary_kv "Processing time" "$(mount_format_duration_sec "${MOUNT_PROCESSING_SEC:-0}")  (SMR setup, vgchange, unlock, fsck, mount, NFS)"
+  fi
   mount_summary_kv "Other/wait time" "$(mount_format_duration_sec "${wait_sec}")  (prompts, startup delay, overhead)"
   if declare -F script_summary_end >/dev/null 2>&1; then
     script_summary_end
@@ -157,9 +177,14 @@ mount_print_summary() {
   fi
 }
 
-echo
-read -r -p "Enter password: " -s PASSWD
-echo
+all_targets_mounted() {
+  mountpoint -q /mnt/luks-raid1-A && mountpoint -q /mnt/luks-buffalo2
+}
+
+mapper_is_open() {
+  local mapper="$1"
+  cryptsetup status "$mapper" >/dev/null 2>&1 || [[ -b "/dev/mapper/${mapper}" ]]
+}
 
 ################################################################################
 fsck_exit_is_ok() {
@@ -293,6 +318,60 @@ else
 fi
 }
 ################################################################################
+dismount_fs_master() {
+################################################################################
+local src="$1"
+local mnt="$2"
+local mapper="encrypted_luks_device_$(basename "${src}")"
+local vg
+vg="$(basename "$(dirname "$src")")"
+
+echo
+echo "$(mount_ts) ==> dismount $mnt"
+
+if mountpoint -q "$mnt"; then
+  echo "$(mount_ts) umount $mnt"
+  if ! umount "$mnt"; then
+    echo "$(mount_ts) CANNOT DISMOUNT $mnt: umount failed"
+    MOUNT_LAST_RESULT="CANNOT DISMOUNT (umount failed)"
+    return
+  fi
+else
+  echo "$(mount_ts) $mnt is not mounted"
+fi
+
+if mapper_is_open "$mapper"; then
+  echo "$(mount_ts) luksClose $mapper"
+  if ! cryptsetup luksClose "$mapper"; then
+    echo "$(mount_ts) CANNOT DISMOUNT $mnt: luksClose failed"
+    MOUNT_LAST_RESULT="CANNOT DISMOUNT (luksClose failed)"
+    return
+  fi
+else
+  echo "$(mount_ts) $mapper is already closed"
+fi
+
+if [[ -e "$src" ]]; then
+  echo "$(mount_ts) lvchange -an $src"
+  if ! lvchange -an "$src"; then
+    echo "$(mount_ts) CANNOT DISMOUNT $mnt: lvchange failed"
+    MOUNT_LAST_RESULT="CANNOT DISMOUNT (lvchange failed)"
+    return
+  fi
+else
+  echo "$(mount_ts) $src is already inactive"
+fi
+
+echo "$(mount_ts) vgchange -an $vg"
+if ! vgchange -an "$vg"; then
+  echo "$(mount_ts) CANNOT DISMOUNT $mnt: vgchange failed"
+  MOUNT_LAST_RESULT="CANNOT DISMOUNT (vgchange failed)"
+  return
+fi
+
+MOUNT_LAST_RESULT="dismounted, LUKS closed, LV/VG inactive"
+}
+################################################################################
 maybe_run_smr_disks_timeout() {
 ################################################################################
 local smr_script=""
@@ -343,26 +422,52 @@ esac
 }
 ################################################################################
 
-maybe_run_smr_disks_timeout
+if (( DO_DISMOUNT )); then
+  MOUNT_MODE="dismount"
+  MOUNT_SMR_RESULT="not used for dismount"
+  mount_processing_begin
 
-mount_processing_begin
-vgchange -a y
-sleep 1
+  MOUNT_LAST_RESULT="not attempted"
+  dismount_fs_master /dev/vg_crypto_buffalo2/lv_do_luksa_buffalo2 /mnt/luks-buffalo2
+  MOUNT_BUFFALO_RESULT="${MOUNT_LAST_RESULT}"
+
+  MOUNT_LAST_RESULT="not attempted"
+  dismount_fs_master /dev/vg_crypto_20231205/lv_crypto_20231205 /mnt/luks-raid1-A
+  MOUNT_RAID_RESULT="${MOUNT_LAST_RESULT}"
+else
+  if all_targets_mounted; then
+    echo
+    echo "$(mount_ts) all target filesystems are already mounted; skipping password"
+    MOUNT_SMR_RESULT="skipped; filesystems already mounted"
+  else
+    echo
+    read -r -p "Enter password: " -s PASSWD
+    echo
+    maybe_run_smr_disks_timeout
+    mount_processing_begin
+    vgchange -a y
+    sleep 1
+  fi
+
+  if [[ -z "${MOUNT_PROC_MARK:-}" ]]; then
+    mount_processing_begin
+  fi
 
 # mount_fs_master /dev/vg_crypto_raidsonic/lv_do_luksa_raidsonic  /mnt/luks-raidsonic noatime
 # mount_fs_master /dev/vg_20230906_skasujto/lv_20230906_skasujto  /mnt/luks-temp  noatime
 # mount_fs_master /dev/vg_crypto_20230925/lv_crypto_20230925      /mnt/luks-worek noatime
 
 # mount_fs_master /dev/vg_crypto_20230807/lv_luks_20230807   /mnt/luks-raid1-A  noatime
-MOUNT_LAST_RESULT="not attempted"
-mount_fs_master /dev/vg_crypto_20231205/lv_crypto_20231205   /mnt/luks-raid1-A  noatime
-MOUNT_RAID_RESULT="${MOUNT_LAST_RESULT}"
+  MOUNT_LAST_RESULT="not attempted"
+  mount_fs_master /dev/vg_crypto_20231205/lv_crypto_20231205   /mnt/luks-raid1-A  noatime
+  MOUNT_RAID_RESULT="${MOUNT_LAST_RESULT}"
 
 # !!! buffalo2 has SMR disks so we mount them differently !!!!
 # Keep noatime; lazytime + commit=60 cut random metadata writes. Default data=ordered and barriers stay on.
-MOUNT_LAST_RESULT="not attempted"
-mount_fs_master /dev/vg_crypto_buffalo2/lv_do_luksa_buffalo2 /mnt/luks-buffalo2 noatime,lazytime,commit=60,errors=remount-ro
-MOUNT_BUFFALO_RESULT="${MOUNT_LAST_RESULT}"
+  MOUNT_LAST_RESULT="not attempted"
+  mount_fs_master /dev/vg_crypto_buffalo2/lv_do_luksa_buffalo2 /mnt/luks-buffalo2 noatime,lazytime,commit=60,errors=remount-ro
+  MOUNT_BUFFALO_RESULT="${MOUNT_LAST_RESULT}"
+fi
 
 # /mnt/luks-NO-MIRROR SMR !!!!!!
 # mount_fs_master /dev/vg_crypto_20240714_NO-MIRRROR/lv_crypto_20240714_NO-MIRRROR /mnt/luks-NO-MIRROR noatime,data=writeback,barrier=0,nobh,errors=remount-ro
