@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.144705 - remount if LUKS mapper is already open after umount without luksClose
 # v. 20261219.144220 - prompt with timeout to run smr-disks-timeout.sh before mounting Buffalo SMR disks
 # v. 20261219.143657 - mount luks-buffalo2 with SMR-friendly ext4 options (drop writeback/barrier=0/nobh)
 # v. 20261120.090500 - curl/df via SCRIPT_CURL_BIN / SCRIPT_DF_BIN (known path, else type -P)
@@ -14,6 +15,7 @@
 #
 # Unlock and mount nuci7b encrypted volumes, including SMR buffalo2.
 # Before vgchange, offer to run smr-disks-timeout.sh for the Buffalo SMR disks.
+# Reuse an already-open LUKS mapper so umount without luksClose can be mounted again.
 #
 
 show_help() {
@@ -89,27 +91,46 @@ fi
 echo "<== ########## run_fsck($1)"
 }
 ################################################################################
+luks_mapper_matches_source() {
+local mapper="$1"
+local src="$2"
+local status mapped
+
+status="$(cryptsetup status "$mapper" 2>/dev/null)" || return 1
+mapped="$(printf '%s\n' "$status" | awk -F': *' '/^[[:space:]]*device:/{print $2; exit}')"
+[[ -n "$mapped" ]] || return 1
+[[ "$(readlink -f "$mapped")" == "$(readlink -f "$src")" ]]
+}
+################################################################################
 mount_fs_master() {
 echo ; echo "==> ########## mount_fs_master($1, $2, $3)"
 
-if [ $(mountpoint -q $2 ; echo $?) -eq 0 ] ; then
-   echo $1 is already mounted ... exiting
+local mapper="encrypted_luks_device_$(basename "${1}")"
+local mapper_path="/dev/mapper/${mapper}"
+
+if mountpoint -q "$2"; then
+   echo "$2 is already mounted ... exiting"
    echo "<== ########## mount_fs_master($1, $2, $3)"
    return
 fi
 
-echo -n "$PASSWD" | cryptsetup luksOpen "${1}" encrypted_luks_device_"$(basename ${1})" -d -
-
-if (( $? != 0 ));then
+if luks_mapper_matches_source "$mapper" "$1"; then
+  echo "$mapper is already open for $1; reusing it"
+elif [[ -b "$mapper_path" ]]; then
+  echo "$mapper_path already exists, but it is not the open LUKS mapping for $1"
   echo  ; echo "CANNOT MOUNT $1 at $2 !!!!!!!"; echo "exiting ..."
   echo "<== ########## mount_fs_master($1, $2, $3)"
   return
+else
+  if ! echo -n "$PASSWD" | cryptsetup luksOpen "${1}" "$mapper" -d -; then
+    echo  ; echo "CANNOT MOUNT $1 at $2 !!!!!!!"; echo "exiting ..."
+    echo "<== ########## mount_fs_master($1, $2, $3)"
+    return
+  fi
 fi
 
-run_fsck /dev/mapper/encrypted_luks_device_"$(basename ${1})"
-mount -o $3 /dev/mapper/encrypted_luks_device_"$(basename ${1})" "${2}"
-
-if (( $? == 0 ));then
+run_fsck "$mapper_path"
+if mount -o "$3" "$mapper_path" "${2}"; then
   echo ; echo "mount of $1 under $2 was SUCCESSFUL" ; echo
 fi
 
