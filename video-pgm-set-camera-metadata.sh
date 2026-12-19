@@ -1,4 +1,6 @@
 #!/bin/bash
+# v. 20261219.231000 - [s] remembers every Current Make/Model/Comment answered for the rest of the run
+# v. 20261219.230321 - Current/Proposed title row is separated by dashes; titles are coloured when colours are on
 # v. 20261219.225605 - Current/Proposed table uses boxes when installed; plain table otherwise
 # v. 20261219.224200 - per-file camera profile with best guess as default; batch size prompt accepts q to quit
 # v. 20261219.222601 - mismatch menu defaults to Merge; [s] writes Proposed on later files with the same Current
@@ -27,6 +29,11 @@
 # v. 20261115.091000 - Contour profile is Contour+2 only (drop ROAM/GPS generics)
 # v. 20261115.090000 - initial: set Make/Model/Comment camera profiles (Contour, GoPro, 70mai, custom)
 #
+# 2026.12.19 - v. 0.1.24 - [s] on the tag question remembers every answered Current Make, Model, and
+#   Comment for the rest of the run. A later file with a Current that was already answered gets the
+#   same Proposed tags, even after a different camera was answered in between.
+# 2026.12.19 - v. 0.1.23 - The Current / Proposed title row is separated from the tag rows by dashes.
+#   Tag, Current, and Proposed are coloured when terminal colours are on.
 # 2026.12.19 - v. 0.1.22 - The per-file Current / Proposed table is drawn with boxes when that
 #   command is installed. If boxes is missing, root is offered an install; otherwise the same
 #   table is printed without a box.
@@ -185,6 +192,7 @@ the batch's questions:
   Tags already filled (but not matching the profile):
   [M] Merge — fill only empty fields; keep non-empty Make/Model/Comment (default)
   [s] Same Current as above: write Proposed, for this file and the rest of this run
+      Later files with a Current that was already answered with [s] reuse that answer.
   [y] Overwrite with the profile
   [k] Keep current tags on this file
   [a] Overwrite this and every later file that differs
@@ -732,12 +740,64 @@ scm_tags_match_wanted() {
   return 0
 }
 
-# True when Current Make/Model/Comment match the triple remembered by [s].
+# Remember one [s] answer: this Current triple, and the Proposed tags chosen for it.
+scm_remember_same_current() {
+  local i n
+  n=${#SAME_CUR_MAKES[@]}
+  for (( i = 0; i < n; i++ )); do
+    if [[ "${SAME_CUR_MAKES[$i]}" == "${SCM_CUR_MAKE}" \
+      && "${SAME_CUR_MODELS[$i]}" == "${SCM_CUR_MODEL}" \
+      && "${SAME_CUR_COMMENTS[$i]}" == "${SCM_CUR_COMMENT}" ]]; then
+      SAME_WANT_MAKES[$i]="$SCM_WANT_MAKE"
+      SAME_WANT_MODELS[$i]="$SCM_WANT_MODEL"
+      SAME_WANT_COMMENTS[$i]="$SCM_WANT_COMMENT"
+      SAME_WANT_LABELS[$i]="$SCM_CAMERA_LABEL"
+      ALWAYS_SAME_CURRENT=1
+      return 0
+    fi
+  done
+  SAME_CUR_MAKES+=("$SCM_CUR_MAKE")
+  SAME_CUR_MODELS+=("$SCM_CUR_MODEL")
+  SAME_CUR_COMMENTS+=("$SCM_CUR_COMMENT")
+  SAME_WANT_MAKES+=("$SCM_WANT_MAKE")
+  SAME_WANT_MODELS+=("$SCM_WANT_MODEL")
+  SAME_WANT_COMMENTS+=("$SCM_WANT_COMMENT")
+  SAME_WANT_LABELS+=("$SCM_CAMERA_LABEL")
+  ALWAYS_SAME_CURRENT=1
+}
+
+scm_clear_same_current() {
+  ALWAYS_SAME_CURRENT=0
+  SAME_CUR_MAKES=()
+  SAME_CUR_MODELS=()
+  SAME_CUR_COMMENTS=()
+  SAME_WANT_MAKES=()
+  SAME_WANT_MODELS=()
+  SAME_WANT_COMMENTS=()
+  SAME_WANT_LABELS=()
+  SCM_SAME_CURRENT_HIT=0
+}
+
+# True when Current Make/Model/Comment match a triple remembered by [s].
+# On a match, restore the Proposed tags and camera label chosen for that Current.
 scm_tags_match_same_current() {
-  [[ "${SCM_CUR_MAKE}" == "${SAME_CUR_MAKE}" ]] || return 1
-  [[ "${SCM_CUR_MODEL}" == "${SAME_CUR_MODEL}" ]] || return 1
-  [[ "${SCM_CUR_COMMENT}" == "${SAME_CUR_COMMENT}" ]] || return 1
-  return 0
+  local i n
+  SCM_SAME_CURRENT_HIT=0
+  (( ALWAYS_SAME_CURRENT )) || return 1
+  n=${#SAME_CUR_MAKES[@]}
+  for (( i = 0; i < n; i++ )); do
+    if [[ "${SCM_CUR_MAKE}" == "${SAME_CUR_MAKES[$i]}" \
+      && "${SCM_CUR_MODEL}" == "${SAME_CUR_MODELS[$i]}" \
+      && "${SCM_CUR_COMMENT}" == "${SAME_CUR_COMMENTS[$i]}" ]]; then
+      SCM_WANT_MAKE="${SAME_WANT_MAKES[$i]}"
+      SCM_WANT_MODEL="${SAME_WANT_MODELS[$i]}"
+      SCM_WANT_COMMENT="${SAME_WANT_COMMENTS[$i]}"
+      SCM_CAMERA_LABEL="${SAME_WANT_LABELS[$i]}"
+      SCM_SAME_CURRENT_HIT=1
+      return 0
+    fi
+  done
+  return 1
 }
 
 scm_tags_all_empty() {
@@ -1378,12 +1438,39 @@ scm_profile_proposed_tags() {
   return 1
 }
 
+scm_colors_on() {
+  (( ${SCRIPT_USE_COLORS:-0} )) && [[ -n "${SCRIPT_C_G:-}" && -n "${SCRIPT_C_0:-}" ]]
+}
+
+# Print TEXT padded to WIDTH. Colour only the visible title, not the padding.
+scm_print_title_cell() {
+  local text="$1" width="$2"
+  if scm_colors_on; then
+    printf '%s%-*s%s' "$SCRIPT_C_G" "$width" "$text" "$SCRIPT_C_0"
+  else
+    printf '%-*s' "$width" "$text"
+  fi
+}
+
+scm_dash_text() {
+  local width="$1" i out=""
+  (( width < 1 )) && width=1
+  for (( i = 0; i < width; i++ )); do
+    out+="-"
+  done
+  printf '%s' "$out"
+}
+
+scm_dash_line() {
+  scm_dash_text "$1"
+  printf '\n'
+}
+
 scm_print_current_proposed() {
   local prop_make="${1:-}" prop_model="${2:-}" prop_comment="${3:-}"
   local cur_make cur_model cur_comment
-  local w_cur=7 w_prop=8
-  local line
-  local -a lines=()
+  local w_tag=10 w_cur=7 w_prop=8
+  local line inner
   cur_make="$(scm_disp_tag "$SCM_CUR_MAKE")"
   cur_model="$(scm_disp_tag "$SCM_CUR_MODEL")"
   cur_comment="$(scm_disp_tag "$SCM_CUR_COMMENT")"
@@ -1396,27 +1483,35 @@ scm_print_current_proposed() {
   for line in "$prop_make" "$prop_model" "$prop_comment" Proposed; do
     (( ${#line} > w_prop )) && w_prop=${#line}
   done
-  # boxes trims leading spaces, so the boxed table starts with a Tag column.
+
   if (( SCM_USE_BOXES )) && scm_boxes_available; then
-    printf -v line '%-10s %-*s  %s' "Tag" "$w_cur" "Current" "Proposed"
-    lines+=("$line")
-    printf -v line '%-10s %-*s  %s' "Make" "$w_cur" "$cur_make" "$prop_make"
-    lines+=("$line")
-    printf -v line '%-10s %-*s  %s' "Model" "$w_cur" "$cur_model" "$prop_model"
-    lines+=("$line")
-    printf -v line '%-10s %-*s  %s' "Comment" "$w_cur" "$cur_comment" "$prop_comment"
-    lines+=("$line")
-    printf '%s\n' "${lines[@]}" | boxes -a l -d stone
+    inner=$(( 1 + w_tag + 1 + w_cur + 2 + w_prop + 1 ))
+    printf '+%s+\n' "$(scm_dash_text "$inner")"
+    printf '| '
+    scm_print_title_cell "Tag" "$w_tag"
+    printf ' '
+    scm_print_title_cell "Current" "$w_cur"
+    printf '  '
+    scm_print_title_cell "Proposed" "$w_prop"
+    printf ' |\n'
+    scm_dash_line $(( inner + 2 ))
+    printf '| %-10s %-*s  %-*s |\n' "Make" "$w_cur" "$cur_make" "$w_prop" "$prop_make"
+    printf '| %-10s %-*s  %-*s |\n' "Model" "$w_cur" "$cur_model" "$w_prop" "$prop_model"
+    printf '| %-10s %-*s  %-*s |\n' "Comment" "$w_cur" "$cur_comment" "$w_prop" "$prop_comment"
+    printf '+%s+\n' "$(scm_dash_text "$inner")"
   else
-    printf -v line '  %-10s %-*s  %s' "" "$w_cur" "Current" "Proposed"
-    lines+=("$line")
-    printf -v line '  %-10s %-*s  %s' "Make" "$w_cur" "$cur_make" "$prop_make"
-    lines+=("$line")
-    printf -v line '  %-10s %-*s  %s' "Model" "$w_cur" "$cur_model" "$prop_model"
-    lines+=("$line")
-    printf -v line '  %-10s %-*s  %s' "Comment" "$w_cur" "$cur_comment" "$prop_comment"
-    lines+=("$line")
-    printf '%s\n' "${lines[@]}"
+    printf '  '
+    scm_print_title_cell "" 10
+    printf ' '
+    scm_print_title_cell "Current" "$w_cur"
+    printf '  '
+    scm_print_title_cell "Proposed" "$w_prop"
+    printf '\n'
+    printf '  '
+    scm_dash_line $(( 10 + 1 + w_cur + 2 + w_prop ))
+    printf '  %-10s %-*s  %s\n' "Make" "$w_cur" "$cur_make" "$prop_make"
+    printf '  %-10s %-*s  %s\n' "Model" "$w_cur" "$cur_model" "$prop_model"
+    printf '  %-10s %-*s  %s\n' "Comment" "$w_cur" "$cur_comment" "$prop_comment"
   fi
 }
 
@@ -1437,6 +1532,11 @@ scm_resolve_profile_for_file() {
 
   if (( SCM_FORCE_CAMERA )); then
     scm_set_profile_from_id "${CAMERA_CLI:-custom}" || return 1
+    return 0
+  fi
+
+  # A remembered [s] answer already restored Proposed for this Current.
+  if (( SCM_SAME_CURRENT_HIT )); then
     return 0
   fi
 
@@ -1884,16 +1984,13 @@ scm_decide_file() {
           continue
         fi
         scm_print_selected "s = Same Current as above: write Proposed, for this file and the rest of this run"
-        ALWAYS_SAME_CURRENT=1
         ALWAYS_APPLY=0
         ALWAYS_APPLY_EMPTY=0
         ALWAYS_KEEP_EXISTING=0
-        SAME_CUR_MAKE="$SCM_CUR_MAKE"
-        SAME_CUR_MODEL="$SCM_CUR_MODEL"
-        SAME_CUR_COMMENT="$SCM_CUR_COMMENT"
+        scm_remember_same_current
         echo "$(scm_ts) Queued (overwrite): ${f##*/}"
         scm_queue_write "$f" "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT" "same Current"
-        echo "$(scm_ts) Later files with the same Current Make, Model, and Comment will get ${SCM_CAMERA_LABEL}."
+        echo "$(scm_ts) Later files with this Current Make, Model, and Comment will get ${SCM_CAMERA_LABEL}."
         return 0
         ;;
       k)
@@ -1907,7 +2004,7 @@ scm_decide_file() {
           ALWAYS_KEEP_EXISTING=1
           ALWAYS_APPLY=0
           ALWAYS_APPLY_EMPTY=0
-          ALWAYS_SAME_CURRENT=0
+          scm_clear_same_current
           KEPT=$((KEPT + 1))
           echo "$(scm_ts) Kept existing tags: ${f##*/}"
           echo "$(scm_ts) Will keep existing tags for later files; only fully empty files get ${SCM_CAMERA_LABEL}."
@@ -1927,7 +2024,7 @@ scm_decide_file() {
         ALWAYS_KEEP_EXISTING=1
         ALWAYS_APPLY=0
         ALWAYS_APPLY_EMPTY=0
-        ALWAYS_SAME_CURRENT=0
+        scm_clear_same_current
         KEPT=$((KEPT + 1))
         echo "$(scm_ts) Kept existing tags: ${f##*/}"
         echo "$(scm_ts) Will keep existing tags for later files; only fully empty files get ${SCM_CAMERA_LABEL}."
@@ -1939,7 +2036,7 @@ scm_decide_file() {
           ALWAYS_APPLY=1
           ALWAYS_APPLY_EMPTY=0
           ALWAYS_KEEP_EXISTING=0
-          ALWAYS_SAME_CURRENT=0
+          scm_clear_same_current
           echo "$(scm_ts) Queued (overwrite): ${f##*/}"
           scm_queue_write "$f" "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT" "overwrite"
           echo "$(scm_ts) Will overwrite differing tags with ${SCM_CAMERA_LABEL} on every later file."
@@ -1948,7 +2045,7 @@ scm_decide_file() {
           ALWAYS_APPLY_EMPTY=1
           ALWAYS_APPLY=0
           ALWAYS_KEEP_EXISTING=0
-          ALWAYS_SAME_CURRENT=0
+          scm_clear_same_current
           echo "$(scm_ts) Queued (apply): ${f##*/}"
           scm_queue_write "$f" "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT" "apply"
           echo "$(scm_ts) Will apply ${SCM_CAMERA_LABEL} to every later empty file; still ask when tags already exist."
@@ -2249,9 +2346,14 @@ ALWAYS_APPLY=0
 ALWAYS_APPLY_EMPTY=0
 ALWAYS_KEEP_EXISTING=0
 ALWAYS_SAME_CURRENT=0
-SAME_CUR_MAKE=""
-SAME_CUR_MODEL=""
-SAME_CUR_COMMENT=""
+SCM_SAME_CURRENT_HIT=0
+SAME_CUR_MAKES=()
+SAME_CUR_MODELS=()
+SAME_CUR_COMMENTS=()
+SAME_WANT_MAKES=()
+SAME_WANT_MODELS=()
+SAME_WANT_COMMENTS=()
+SAME_WANT_LABELS=()
 SAME_GUESS_ACTIVE=0
 SAME_GUESS_KEY=""
 SAME_GUESS_PROFILE=""
