@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.205337 - Panasonic HC-X1600 metadata: offer merge only when the earlier file is over 20 GB and the gap is within ±1 s
 # v. 20261219.200112 - ask to install mp4_merge when it is missing, even if ffmpeg can merge time-chain groups
 # v. 20261219.193833 - user-facing time-chain / gap-review labels instead of Contour chain and suspect
 # v. 20261211.100607 - progress while checking orphan merges and building the 70mai journey table after the plan
@@ -189,6 +190,10 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.154826 - after merge: copy GPS/dates from first chapter; FS times via touch -
 
+# 2026.12.19 - v. 0.15.187 - Panasonic HC-X1600, recognised from metadata (Make / Model or
+#   Device Manufacturer / Device Model Name), is not offered for merge unless the earlier
+#   file is larger than 20 GB and the gap to the next clip is within ±1 s. The next clip
+#   after such a split may be smaller. Other cameras are unchanged.
 # 2026.12.19 - v. 0.15.186 - When mp4_merge is missing, ask to install it even if ffmpeg is
 #   present. Time-chain groups can still use ffmpeg concat if the install is declined.
 # 2026.12.19 - v. 0.15.185 - User-facing plan, progress, and prompt text says time-chain / gap review
@@ -608,7 +613,9 @@ Merge behaviour:
     (…_Contour_concat_parts_AA-BB.mp4) can chain with later Contour chapters; the
     new output extends the part range (01-02 + next → 01-03) instead of replacing
     the half-merge. Merge INPUT lines show the gap to the next file on the same
-    line. Time-chain groups merge with ffmpeg concat (-c copy), not mp4_merge. If
+    line. Panasonic HC-X1600 clips, identified from metadata, are offered only
+    when the earlier file is larger than 20 GB and the gap is within ±1 s.
+    Time-chain groups merge with ffmpeg concat (-c copy), not mp4_merge. If
     picture matches but audio/time_base differ, offer remux (video copy + AAC +
     unified time_base) then concat. Output: YYYYMMDD_HHMMSS_Contour_concat_parts_01-NN.mp4
     (classic Contour) or first-clip stem _concat_parts_01-NN.mp4 (labelled / small-gap).
@@ -1477,6 +1484,8 @@ declare -A PGM_GOPRO_MEDIA_UID=()
 declare -A PGM_FFPROBE_DUR_CACHE=()
 # Panasonic HC-X handheld check (path → 1 / 0), from filename or exiftool Device Manufacturer/Model.
 declare -A PGM_PANASONIC_HCX_CACHE=()
+# Panasonic metadata cache (path → manufacturer<TAB>model). Empty value means a known miss.
+declare -A PGM_PANASONIC_META_CACHE=()
 # 1 while a \r progress line is active on stdout (tty).
 PGM_PROGRESS_ACTIVE=0
 PGM_READ_TIMEOUT_CLI=0
@@ -6599,13 +6608,74 @@ pgm_is_panasonic_hcx_clip_basename() {
   [[ "$base" =~ ^[0-9]{8}_[0-9]{6}_.*panasonic_hc-x.*\.mp4$ ]]
 }
 
+# Panasonic metadata: Device Manufacturer / Make, and Device Model Name / Camera Model Name / Model.
+# Sets PGM_PANASONIC_MANU and PGM_PANASONIC_MODEL. Cached per file.
+pgm_panasonic_read_meta() {
+  local f="$1" key exif out manu="" model=""
+  key="$(readlink -f -- "$f" 2>/dev/null || printf '%s' "$f")"
+  PGM_PANASONIC_MANU=""
+  PGM_PANASONIC_MODEL=""
+  if [[ -n "${PGM_PANASONIC_META_CACHE[$key]+x}" ]]; then
+    manu="${PGM_PANASONIC_META_CACHE[$key]%%$'\t'*}"
+    model="${PGM_PANASONIC_META_CACHE[$key]#*$'\t'}"
+    PGM_PANASONIC_MANU="$manu"
+    PGM_PANASONIC_MODEL="$model"
+    [[ -n "$manu" || -n "$model" ]]
+    return
+  fi
+  exif="$(resolve_pgm_exiftool 2>/dev/null)" || {
+    PGM_PANASONIC_META_CACHE[$key]=$'	'
+    return 1
+  }
+  out="$("$exif" -a -- "$f" 2>/dev/null)" || out=""
+  manu=$(printf '%s\n' "$out" | awk -F' *: *' '
+    /^Device Manufacturer *:|^Make *:/ { print $2; exit }
+  ')
+  model=$(printf '%s\n' "$out" | awk -F' *: *' '
+    /^Device Model Name *:|^Camera Model Name *:|^Model *:/ { print $2; exit }
+  ')
+  manu="${manu%"${manu##*[![:space:]]}"}"
+  model="${model%"${model##*[![:space:]]}"}"
+  PGM_PANASONIC_META_CACHE[$key]="${manu}"$'\t'"${model}"
+  PGM_PANASONIC_MANU="$manu"
+  PGM_PANASONIC_MODEL="$model"
+  [[ -n "$manu" || -n "$model" ]]
+}
+
+# HC-X1600, HC X1600, and HCX1600 all count as the same model.
+pgm_model_is_hcx1600() {
+  local m="${1^^}"
+  m="${m// /}"
+  m="${m//-/}"
+  m="${m//_/}"
+  [[ "$m" == *HCX1600* ]]
+}
+
+# Panasonic HC-X1600 from metadata. Filename …Panasonic_HC-X1600… is the fallback
+# when exiftool cannot read the file.
+pgm_is_panasonic_hcx1600_clip() {
+  local f="$1" base
+  if pgm_panasonic_read_meta "$f"; then
+    if [[ "${PGM_PANASONIC_MANU,,}" == *panasonic* ]] && pgm_model_is_hcx1600 "$PGM_PANASONIC_MODEL"; then
+      return 0
+    fi
+    # Metadata was readable and is not this camera.
+    [[ -n "$PGM_PANASONIC_MODEL" ]] && return 1
+  fi
+  base="${f##*/}"
+  base="${base^^}"
+  base="${base// /}"
+  base="${base//-/}"
+  base="${base//_/}"
+  [[ "$base" == *PANASONIC*HCX1600* ]]
+}
+
 # Panasonic HC-X handheld from exiftool metadata: Device Manufacturer Panasonic, Device Model Name HC-X….
 # The filename check above is only a fast path; renamed-by-hand or bare-named clips use the metadata.
 pgm_panasonic_hcx_model() {
-  local f="$1" exif out
-  exif="$(resolve_pgm_exiftool 2>/dev/null)" || return 1
-  out="$("$exif" -a -- "$f" 2>/dev/null)" || return 1
-  printf '%s\n' "$out" | awk -F' *: *' '/Device Model Name *:/ {print $2; exit}'
+  pgm_panasonic_read_meta "$1" || return 1
+  [[ -n "$PGM_PANASONIC_MODEL" ]] || return 1
+  printf '%s\n' "$PGM_PANASONIC_MODEL"
 }
 
 pgm_is_panasonic_hcx_clip() {
@@ -6620,21 +6690,34 @@ pgm_is_panasonic_hcx_clip() {
     return 0
   fi
   PGM_PANASONIC_HCX_CACHE[$key]=0
-  exif="$(resolve_pgm_exiftool 2>/dev/null)" || return 1
-  out="$("$exif" -a -- "$f" 2>/dev/null)" || return 1
-  manu=$(printf '%s\n' "$out" | awk -F' *: *' '/Device Manufacturer *:/ {print $2; exit}')
-  model=$(printf '%s\n' "$out" | awk -F' *: *' '/Device Model Name *:/ {print $2; exit}')
-  if [[ "${manu,,}" == *panasonic* && "${model^^}" == HC-X* ]]; then
-    PGM_PANASONIC_HCX_CACHE[$key]=1
-    return 0
+  if pgm_panasonic_read_meta "$f"; then
+    manu="$PGM_PANASONIC_MANU"
+    model="$PGM_PANASONIC_MODEL"
+    if [[ "${manu,,}" == *panasonic* && "${model^^}" == HC-X* ]]; then
+      PGM_PANASONIC_HCX_CACHE[$key]=1
+      return 0
+    fi
   fi
   return 1
 }
 
-# 0 when either clip is a Panasonic HC-X and the gap to the next clip is outside -1..+1 s
-# (or cannot be measured). Other cameras are never blocked here.
+# 0 when the pair must not be offered for merge.
+# HC-X1600: blocked unless the gap is within -1..+1 s and the earlier file is larger than 20 GB
+# (PGM_PANASONIC_HCX1600_MIN_BYTES). The later file may be the short remainder of that split.
+# Other Panasonic HC-X: blocked when the gap is outside -1..+1 s or cannot be measured.
+# Other cameras are never blocked here.
 pgm_panasonic_hcx_pair_blocked() {
-  local prev_f="$1" next_f="$2" delta
+  local prev_f="$1" next_f="$2" delta min_b prev_sz
+  if pgm_is_panasonic_hcx1600_clip "$prev_f" || pgm_is_panasonic_hcx1600_clip "$next_f"; then
+    delta=$(pgm_clip_gap_to_next_sec "$prev_f" "$next_f" 2>/dev/null) || return 0
+    (( delta >= -1 && delta <= 1 )) || return 0
+    min_b="${PGM_PANASONIC_HCX1600_MIN_BYTES:-21474836480}"
+    [[ "$min_b" =~ ^[0-9]+$ ]] || min_b=21474836480
+    prev_sz=$(file_size_bytes "$prev_f")
+    [[ "$prev_sz" =~ ^[0-9]+$ ]] || return 0
+    (( prev_sz > min_b )) && return 1
+    return 0
+  fi
   pgm_is_panasonic_hcx_clip "$prev_f" || pgm_is_panasonic_hcx_clip "$next_f" || return 1
   delta=$(pgm_clip_gap_to_next_sec "$prev_f" "$next_f" 2>/dev/null) || return 0
   (( delta >= -1 && delta <= 1 )) && return 1
@@ -10199,6 +10282,7 @@ print_group_plan() {
     echo "      a leading - means they overlap. Time-chain/small-gap chains use ≤${PGM_CONTOUR_TIME_MAX_STOP_SEC:-12} s"
     echo "      (up to ${PGM_CONTOUR_TIME_SUSPECT_MAX_STOP_SEC:-45} s is offered for review)."
     echo "      For 70mai NO*/EV*, journeys need sequence +1 and ~50–90 s between starts (not this gap alone)."
+    echo "      Panasonic HC-X1600 is offered only when the gap is within ±1 s and the earlier file is larger than 20 GB."
     echo "      If the next file is already in a merge group, this standalone is only the neighbour before that group."
     echo
   fi
