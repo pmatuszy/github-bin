@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261219.234851 - suggest and remove empty audio tracks after a full silence recheck; box files that have track notes when boxes is installed
 # v. 20261206.173936 - early exit (ffmpeg missing) must not call cleanup helpers that are not defined yet
 # v. 20261120.090500 - curl/df via SCRIPT_CURL_BIN / SCRIPT_DF_BIN (known path, else type -P)
 # v. 20261116.224800 - no blank line between question/prompt and arrow menu
@@ -47,6 +48,7 @@
 # v. 20260801.144550 - normalize: map streams individually; skip MP4-unmappable timecode (tmcd) only
 # v. 20260716.163224 - versioning format v. YYYYMMDD.HH24MISS
 
+# 2026.12.19 - v. 0.5.66 - An empty audio track is suggested for removal. The scan prints that suggestion under the file and leaves out the repeated WARNING line. When boxes is installed, a file with track lines or a suggestion is drawn in a box. After the scan, empty tracks are removed only when a full remeasure still finds peak and average at or below -70 dB. A file whose audio is entirely silent keeps the picture and loses the audio. --drop-empty does that without asking. --scan-only only prints the suggestion.
 # 2026.12.06 - v. 0.5.65 - leaving before the loudness helpers exist (for example ffmpeg was declined) no longer prints "command not found" from the exit trap
 # 2026.11.16 - v. 0.5.64 - Scan scope, normalize mode, colors, batch choices, and backup conflict menus use shared script_arrow_menu (Up/Down + Enter).
 # 2026.11.16 - v. 0.5.63 - On Y/n prompts, [1]=Yes and [2]=No (same as Y/N); colors menu shows both.
@@ -148,7 +150,7 @@ show_help() {
 Usage: $(script_live_basename) [-h|--help] [-v|--version] [--history] [--no_startup_delay]
        [-n standard|youtube|none] [-y] [--colors yes|no] [--scope current|subdirs]
        [--exclude MASK] [--batch-size N] [--classes SPEC] [--timeout SEC]
-       [--scan-only] [--scan-percent N] [--scan-percent-min-mb N]
+       [--scan-only] [--drop-empty] [--scan-percent N] [--scan-percent-min-mb N]
        [--mean-skip-db DB|off] [--force] [--print-cli-only]
        [-- FILE|DIR|MASK ...]
 
@@ -269,6 +271,9 @@ Options:
   --scan-only          Measure loudness only; no prompts and no normalization
                        (exit 0 when scan completes). FILE, DIR, and MASK
                        arguments still limit what is measured.
+  --drop-empty         After the scan, remove audio tracks that are still empty
+                       on a full remeasure. Without this option, an interactive
+                       run asks first. --scan-only never removes tracks.
   --scan-percent N     Fraction of each large file to measure (1–100; default 100).
                        Values below 100 scan the middle portion only (e.g. 50 scans
                        from 25% to 75% of duration). Applies only to files large
@@ -404,6 +409,11 @@ LOUDNESS_ROLLBACK_COUNT=0
 ANY_CLI_OPTIONS=0
 PRINT_CLI_ONLY=0
 SCAN_ONLY=0
+LOUDNESS_DROP_EMPTY=0
+LOUDNESS_DROP_EMPTY_CLI=0
+LOUDNESS_USE_BOXES=0
+LOUDNESS_BLOCK_EXTRA=0
+LOUDNESS_BLOCK_LINES=()
 LOUDNESS_SCAN_SCOPE="${LOUDNESS_SCAN_SCOPE:-}"
 LOUDNESS_SCAN_SCOPE_CLI=0
 LOUDNESS_SCAN_PERCENT="${LOUDNESS_SCAN_PERCENT:-100}"
@@ -501,6 +511,12 @@ while [[ $# -gt 0 ]]; do
     --scan-only)
       ANY_CLI_OPTIONS=1
       SCAN_ONLY=1
+      shift
+      ;;
+    --drop-empty)
+      ANY_CLI_OPTIONS=1
+      LOUDNESS_DROP_EMPTY=1
+      LOUDNESS_DROP_EMPTY_CLI=1
       shift
       ;;
     --scan-percent)
@@ -1477,6 +1493,7 @@ loudness_print_run_settings_equivalent_cli() {
   fi
   (( AUTO_YES )) && parts+=("-y")
   (( SCAN_ONLY )) && parts+=("--scan-only")
+  (( LOUDNESS_DROP_EMPTY_CLI )) && parts+=("--drop-empty")
   if (( LOUDNESS_CLASSES_RESOLVED )) && ! loudness_classes_is_default; then
     parts+=("--classes" "$(loudness_classes_cli_spec)")
   elif (( LOUDNESS_INCLUDE_PERFECT )); then
@@ -1544,6 +1561,9 @@ loudness_print_run_settings() {
 
   if (( SCAN_ONLY )); then
     printf '  %-25s%s\n' "--scan-only:" "given (measure and report only)"
+  fi
+  if (( LOUDNESS_DROP_EMPTY_CLI )); then
+    printf '  %-25s%s\n' "--drop-empty:" "given (remove tracks that stay empty on a full remeasure)"
   fi
 
   if ! loudness_operands_need_scope; then
@@ -2478,13 +2498,6 @@ loudness_track_label() {
   fi
 }
 
-loudness_warn_empty_track() {
-  local file="$1" label="$2"
-  label="${label#"${label%%[![:space:]]*}"}"
-  printf '%bWARNING:%b %s — %s is present but empty.\n' \
-    "$YELLOW" "$RESET" "$(basename -- "$file")" "$label"
-}
-
 # Why a listed track produced no peak. LOUDNESS_VD_STDERR is the last ffmpeg run.
 loudness_nodata_reason() {
   local blob="${LOUDNESS_VD_STDERR:-}"
@@ -2506,9 +2519,44 @@ loudness_nodata_reason() {
 loudness_warn_nodata_track() {
   local file="$1" label="$2" reason="$3"
   label="${label#"${label%%[![:space:]]*}"}"
-  printf '%bNOTE:%b %s — %s is in the file, but %s.\n' \
-    "$YELLOW" "$RESET" "$(basename -- "$file")" "$label" "$reason"
+  loudness_queue_scan_line "$(printf '%b  NOTE%b  %s is in the file, but %s.' "$YELLOW" "$RESET" "$label" "$reason")"
+  LOUDNESS_BLOCK_EXTRA=1
   LOUDNESS_NODATA_WARN_COUNT=$(( LOUDNESS_NODATA_WARN_COUNT + 1 ))
+}
+
+# Suggest removing tracks the scan marked empty. The removal itself remeasures first.
+loudness_suggest_remove_empty_tracks() {
+  local file="$1" ntracks="$2"
+  local ords="${LOUDNESS_EMPTY_TRACKS[$file]:-}"
+  local ord list="" empty_n=0 kept_n=0
+  local -a empty_ords=()
+
+  ords="${ords# }"
+  [[ -n "$ords" ]] || return 0
+  for ord in $ords; do
+    empty_ords+=("$ord")
+    empty_n=$((empty_n + 1))
+    if [[ -n "$list" ]]; then
+      list+=", a:${ord}"
+    else
+      list="a:${ord}"
+    fi
+  done
+  kept_n=$(( ntracks - empty_n ))
+  (( kept_n < 0 )) && kept_n=0
+
+  if (( kept_n == 0 )); then
+    if (( empty_n == 1 )); then
+      loudness_queue_scan_line "$(printf '%b  SUGGEST%b  %s is empty. Remove that audio track. The picture stays.' "$YELLOW" "$RESET" "$list")"
+    else
+      loudness_queue_scan_line "$(printf '%b  SUGGEST%b  %s are empty. Remove those audio tracks. The picture stays.' "$YELLOW" "$RESET" "$list")"
+    fi
+  elif (( empty_n == 1 )); then
+    loudness_queue_scan_line "$(printf '%b  SUGGEST%b  remove empty %s. The other audio stays.' "$YELLOW" "$RESET" "$list")"
+  else
+    loudness_queue_scan_line "$(printf '%b  SUGGEST%b  remove empty %s. The other audio stays.' "$YELLOW" "$RESET" "$list")"
+  fi
+  LOUDNESS_BLOCK_EXTRA=1
 }
 
 # Track 1 dead (mic not connected) and track 2 usable: point at the swap script.
@@ -2527,10 +2575,8 @@ loudness_suggest_swap_quiet_first_track() {
     *) return 0 ;;
   esac
 
-  printf '%bSUGGEST:%b %s — audio track 1 is %s and audio track 2 is %s.\n' \
-    "$YELLOW" "$RESET" "$(basename -- "$file")" "$quiet_label" "$usable_label"
-  printf '         Swap them with audio-pgm-swap-audio.sh. Every other stream stays in the same order, including GoPro telemetry:\n'
-  printf '         audio-pgm-swap-audio.sh --order 2,1 --subtitles no -- %q\n' "$file"
+  loudness_queue_scan_line "$(printf '%b  SUGGEST%b  or swap the tracks, so track 2 becomes track 1 and the default.' "$YELLOW" "$RESET")"
+  loudness_queue_scan_line "$(printf '           audio-pgm-swap-audio.sh --order 2,1 --subtitles no -- %q' "$file")"
 }
 
 # Default track is empty or very quiet, and another track is normal or loud.
@@ -2578,12 +2624,8 @@ loudness_suggest_better_default() {
   done
   (( best_i >= 0 )) || return 0
 
-  printf '%bSUGGEST:%b %s — the default audio track a:%s is %s, and a:%s is %s.\n' \
-    "$YELLOW" "$RESET" "$(basename -- "$file")" "$def_i" "$quiet_label" "$best_i" "$usable_label"
-  printf '         Make a:%s the default. The track order stays the same, and every other stream stays too, including GoPro telemetry:\n' \
-    "$best_i"
-  printf '         audio-pgm-swap-audio.sh --default %s --subtitles no --languages all -- %q\n' \
-    "$((best_i + 1))" "$file"
+  loudness_queue_scan_line "$(printf '%b  SUGGEST%b  or leave the order and mark a:%s as the default.' "$YELLOW" "$RESET" "$best_i")"
+  loudness_queue_scan_line "$(printf '           audio-pgm-swap-audio.sh --default %s --subtitles no --languages all -- %q' "$((best_i + 1))" "$file")"
 }
 
 # File row is not NORMAL/TOO QUIET, but another track is. Offer that track only.
@@ -4059,7 +4101,7 @@ normalize_load_stream_table() {
 
   loudness_ffprobe_input_opts_for_file "$file" fp_args
   fp_args+=(
-    -v erro
+    -v error
     -show_entries stream=index
     -of csv=p=0
     -- "$file"
@@ -4863,9 +4905,53 @@ print_report_table_header() {
     "$sep_status"
 }
 
+loudness_strip_ansi() {
+  printf '%s' "$1" | sed 's/\x1b\[[0-9;]*m//g'
+}
+
+loudness_queue_scan_line() {
+  LOUDNESS_BLOCK_LINES+=("$1")
+}
+
+loudness_boxes_available() {
+  type -fP boxes >/dev/null 2>&1
+}
+
+# Draw one file block. A box is used when boxes is installed and the file has
+# track lines or a suggestion. boxes itself drops leading spaces, so the frame
+# is drawn here and the indented track rows stay aligned.
+loudness_flush_file_block() {
+  local line plain width=0 pad inner
+  (( ${#LOUDNESS_BLOCK_LINES[@]} > 0 )) || return 0
+  if (( LOUDNESS_USE_BOXES )) && (( LOUDNESS_BLOCK_EXTRA )); then
+    for line in "${LOUDNESS_BLOCK_LINES[@]}"; do
+      plain="$(loudness_strip_ansi "$line")"
+      (( ${#plain} > width )) && width=${#plain}
+    done
+    inner=$(( width + 2 ))
+    printf '+'
+    printf '%*s' "$inner" '' | tr ' ' '-'
+    printf '+\n'
+    for line in "${LOUDNESS_BLOCK_LINES[@]}"; do
+      plain="$(loudness_strip_ansi "$line")"
+      pad=$(( width - ${#plain} ))
+      printf '| %s%*s |\n' "$line" "$pad" ''
+    done
+    printf '+'
+    printf '%*s' "$inner" '' | tr ' ' '-'
+    printf '+\n'
+  else
+    for line in "${LOUDNESS_BLOCK_LINES[@]}"; do
+      printf '%s\n' "$line"
+    done
+  fi
+  LOUDNESS_BLOCK_LINES=()
+  LOUDNESS_BLOCK_EXTRA=0
+}
+
 print_report_table_row() {
   local file="$1" max_val="$2" mean_val="$3" status="$4"
-  local file_cell max_cell mean_cell
+  local file_cell max_cell mean_cell line
 
   file_cell="$(format_scan_file_cell "$file" "$REPORT_FILE_W")"
   max_cell="$(format_scan_db_cell "$max_val" "$REPORT_MAX_W")"
@@ -4876,19 +4962,22 @@ print_report_table_row() {
     [[ "$status" == EMPTY || "$status" == 'NO DATA' ]] && status_color="$YELLOW"
     local status_cell
     status_cell="$(printf '%-*s' "$REPORT_STATUS_W" "$status")"
-    printf '%s%s%s%s%s%s%s%s%s%s%s\n' \
+    line="$(printf '%s%s%s%s%s%s%s%s%s%s%s' \
       "$status_color" "$file_cell" "$RESET" "$REPORT_COL_GAP" \
       "$max_cell" "$REPORT_COL_GAP" \
       "$mean_cell" "$REPORT_COL_GAP" \
-      "$status_color" "$status_cell" "$RESET"
-    return 0
+      "$status_color" "$status_cell" "$RESET")"
+  else
+    line="$(printf '%s%s%s%s%s%s%-*s' \
+      "$file_cell" "$REPORT_COL_GAP" \
+      "$max_cell" "$REPORT_COL_GAP" \
+      "$mean_cell" "$REPORT_COL_GAP" \
+      "$REPORT_STATUS_W" "$status")"
   fi
-
-  printf '%s%s%s%s%s%s%-*s\n' \
-    "$file_cell" "$REPORT_COL_GAP" \
-    "$max_cell" "$REPORT_COL_GAP" \
-    "$mean_cell" "$REPORT_COL_GAP" \
-    "$REPORT_STATUS_W" "$status"
+  if [[ "$file" == \ \ * ]]; then
+    LOUDNESS_BLOCK_EXTRA=1
+  fi
+  loudness_queue_scan_line "$line"
 }
 
 append_scan_row() {
@@ -5017,9 +5106,9 @@ print_scan_summary() {
   fi
 
   if (( LOUDNESS_EMPTY_WARN_COUNT == 1 )); then
-    echo "NOTE: 1 audio track is present but empty (peak and average at or below ${LOUDNESS_EMPTY_TRACK_DB} dB) and is not loudnorm-filtered."
+    echo "NOTE: 1 audio track is present but empty (peak and average at or below ${LOUDNESS_EMPTY_TRACK_DB} dB). The scan suggests removing it. A full remeasure runs before any removal."
   elif (( LOUDNESS_EMPTY_WARN_COUNT > 1 )); then
-    echo "NOTE: ${LOUDNESS_EMPTY_WARN_COUNT} audio tracks are present but empty (peak and average at or below ${LOUDNESS_EMPTY_TRACK_DB} dB) and are not loudnorm-filtered."
+    echo "NOTE: ${LOUDNESS_EMPTY_WARN_COUNT} audio tracks are present but empty (peak and average at or below ${LOUDNESS_EMPTY_TRACK_DB} dB). The scan suggests removing them. A full remeasure runs before any removal."
   fi
 
   if (( count_no_audio > 0 )); then
@@ -5096,7 +5185,7 @@ loudness_scan_single_measurement() {
   if loudness_track_is_empty "$max_db" "$mean_db"; then
     [[ -n "$label" ]] || label="  a:${map_audio:-0}"
     loudness_mark_track_empty "$file" "${map_audio:-0}"
-    loudness_warn_empty_track "$file" "$label"
+    loudness_suggest_remove_empty_tracks "$file" 1
   fi
 }
 
@@ -5192,18 +5281,267 @@ scan_one_media_file() {
   loudness_publish_file_row "$file" "${t_max[$chosen]}" "${t_mean[$chosen]}" "${t_status[$chosen]}"
   for i in "${!t_label[@]}"; do
     print_report_table_row "${t_label[$i]}" "${t_max[$i]}" "${t_mean[$i]}" "${t_status[$i]}"
-    if [[ "${t_empty[$i]}" == 1 ]]; then
-      loudness_warn_empty_track "$file" "${t_label[$i]}"
-    elif [[ "${t_status[$i]}" == 'NO DATA' ]]; then
+    if [[ "${t_status[$i]}" == 'NO DATA' ]]; then
       loudness_warn_nodata_track "$file" "${t_label[$i]}" "${t_note[$i]:-ffmpeg returned no peak}"
     fi
   done
+  loudness_suggest_remove_empty_tracks "$file" "$ntracks"
   if (( ${#t_status[@]} >= 2 )); then
     loudness_suggest_swap_quiet_first_track "$file" "${t_status[0]}" "${t_status[1]}"
     loudness_suggest_better_default "$file" t_status t_default t_max
     loudness_note_nondefault_norm_tracks "$file" "${t_status[$chosen]}" t_status t_max t_mean
   fi
   return 0
+}
+
+# Audio stream indexes in file order, one per track ordinal.
+loudness_audio_stream_indexes() {
+  local file="$1"
+  local -a fp_args=(-v error)
+  local idx
+  local -A seen=()
+
+  loudness_ffprobe_input_opts_for_file "$file" fp_args
+  fp_args+=(-select_streams a -show_entries stream=index -of csv=p=0 -- "$file")
+  while IFS= read -r idx; do
+    idx="${idx//$'\r'/}"
+    [[ "$idx" =~ ^[0-9]+$ ]] || continue
+    [[ -n "${seen[$idx]+x}" ]] && continue
+    seen[$idx]=1
+    printf '%s\n' "$idx"
+  done < <(ffprobe "${fp_args[@]}" 2>/dev/null || true)
+}
+
+loudness_file_has_video() {
+  local file="$1"
+  local -a fp_args=(-v error)
+  loudness_ffprobe_input_opts_for_file "$file" fp_args
+  fp_args+=(-select_streams v:0 -show_entries stream=index -of csv=p=0 -- "$file")
+  [[ -n "$(ffprobe "${fp_args[@]}" 2>/dev/null || true)" ]]
+}
+
+# Full-file remeasure. Prints "max mean" and returns 0 when that track is still empty.
+loudness_recheck_track_empty() {
+  local file="$1" ord="$2"
+  local line max_db mean_db
+  line="$(measure_loudness "$file" full "$ord")" || return 1
+  read -r max_db mean_db <<<"$line"
+  printf '%s %s\n' "$max_db" "$mean_db"
+  loudness_track_is_empty "$max_db" "$mean_db"
+}
+
+# Copy every stream except the audio ordinals in drop_ords. Returns 0 on success.
+loudness_write_without_audio_ords() {
+  local src="$1" dest="$2"
+  shift 2
+  local -a drop_ords=("$@")
+  local -a indexes=() map_args=() tag_args=() kept_audio=()
+  local line idx ctype cname ctag handler ord=0 drop data_n=0 gopro_tags=0 mp4_family=0
+  local tmp ref stderr_log ffmpeg_rc=0 def_ord=-1 kept_i=0
+  local -A drop_set=()
+
+  for ord in "${drop_ords[@]}"; do
+    drop_set[$ord]=1
+  done
+
+  mapfile -t indexes < <(loudness_audio_stream_indexes "$src")
+  normalize_output_is_mp4_family "$dest" && mp4_family=1
+  if ! (( mp4_family )); then
+    normalize_output_is_mp4_family "$src" && mp4_family=1
+  fi
+  normalize_load_stream_table "$src" || return 1
+  if (( mp4_family )); then
+    normalize_file_is_gopro "$src" && gopro_tags=1
+    map_args=(-copy_unknown)
+  fi
+
+  ord=0
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    IFS='|' read -r idx ctype cname ctag handler <<<"$line"
+    [[ "$idx" =~ ^[0-9]+$ ]] || continue
+    if [[ "${ctype,,}" == audio ]]; then
+      drop=0
+      [[ -n "${drop_set[$ord]+x}" ]] && drop=1
+      if (( ! drop )); then
+        map_args+=(-map "0:${idx}")
+        kept_audio+=("$ord")
+      fi
+      ord=$((ord + 1))
+      continue
+    fi
+    if (( mp4_family )); then
+      case "${ctype,,}" in
+        video)
+          normalize_stream_is_mp4_unmappable_data "$ctype" "$cname" "$ctag" "$handler" && continue
+          map_args+=(-map "0:${idx}")
+          ;;
+        subtitle)
+          map_args+=(-map "0:${idx}")
+          ;;
+        *)
+          normalize_stream_is_mp4_unmappable_data "$ctype" "$cname" "$ctag" "$handler" && continue
+          normalize_append_mp4_data_stream_map map_args tag_args "$data_n" "$idx" "$ctag" "$handler" "$gopro_tags"
+          data_n=$((data_n + 1))
+          ;;
+      esac
+    else
+      map_args+=(-map "0:${idx}")
+    fi
+  done < <(printf '%s\n' "${NORMALIZE_STREAM_TABLE[@]}" | sort -t'|' -k1 -n)
+
+  (( ${#map_args[@]} > 0 )) || return 1
+
+  # If the old default audio was removed, mark the first remaining audio track default.
+  def_ord=-1
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    IFS='|' read -r ord _ _ _ _ def <<<"$line"
+    [[ "$def" == 1 ]] || continue
+    def_ord=$ord
+    break
+  done < <(loudness_list_audio_tracks "$src")
+
+  tmp="$(normalize_temp_output_path "$dest" "$$")"
+  ref="$(mktemp)"
+  stderr_log="$(mktemp)"
+  touch -r "$src" "$ref"
+  LOUDNESS_TMP_FILE="$tmp"
+
+  local -a disp_args=()
+  if (( ${#kept_audio[@]} > 0 )) && [[ "$def_ord" =~ ^[0-9]+$ ]] && [[ -n "${drop_set[$def_ord]+x}" ]]; then
+    disp_args=(-disposition:a:0 default)
+    for (( kept_i = 1; kept_i < ${#kept_audio[@]}; kept_i++ )); do
+      disp_args+=(-disposition:a:"$kept_i" 0)
+    done
+  fi
+
+  ffmpeg -hide_banner -nostats -y -i "$src" \
+    "${map_args[@]}" \
+    "${tag_args[@]}" \
+    -map_metadata 0 -map_chapters 0 \
+    -c copy \
+    "${disp_args[@]}" \
+    -- "$tmp" >"$stderr_log" 2>&1 || ffmpeg_rc=$?
+
+  if (( ffmpeg_rc != 0 )) || [[ ! -s "$tmp" ]]; then
+    print_ffmpeg_error_tail "$stderr_log"
+    rm -f -- "$tmp" "$ref" "$stderr_log"
+    LOUDNESS_TMP_FILE=""
+    return 1
+  fi
+  rm -f -- "$stderr_log"
+
+  if (( gopro_tags )) && ! normalize_gopro_mp4_stream_order_ok "$tmp"; then
+    if normalize_gopro_mp4_stream_order_swapped "$tmp"; then
+      normalize_gopro_reorder_trak_boxes "$tmp" || true
+    fi
+  fi
+
+  if ! mv -f -- "$tmp" "$dest"; then
+    rm -f -- "$tmp" "$ref"
+    LOUDNESS_TMP_FILE=""
+    return 1
+  fi
+  LOUDNESS_TMP_FILE=""
+  restore_file_timestamps_from_ref "$dest" "$ref"
+  rm -f -- "$ref"
+  return 0
+}
+
+loudness_drop_empty_tracks_in_file() {
+  local file="$1"
+  local ords="${LOUDNESS_EMPTY_TRACKS[$file]:-}"
+  local ord line max_db mean_db
+  local -a still=()
+  local src="$file" backup="" prep_rc=0
+
+  ords="${ords# }"
+  [[ -n "$ords" ]] || return 0
+  if ! loudness_file_has_video "$file"; then
+    echo "    SKIP: ${file} has no picture; empty audio was left in place."
+    return 0
+  fi
+
+  for ord in $ords; do
+    if line="$(loudness_recheck_track_empty "$file" "$ord")"; then
+      still+=("$ord")
+      read -r max_db mean_db <<<"$line"
+      echo "    Recheck a:${ord}: max ${max_db} dB  mean ${mean_db} dB  still empty"
+    else
+      read -r max_db mean_db <<<"$line"
+      echo "    Recheck a:${ord}: max ${max_db:-?} dB  mean ${mean_db:-?} dB  sound found — left in place"
+    fi
+  done
+  (( ${#still[@]} > 0 )) || return 0
+
+  if (( LOUDNESS_SAVE_ORIGINAL )); then
+    prepare_normalize_with_backup "$file" src backup || prep_rc=$?
+    case "$prep_rc" in
+      0) ;;
+      2) echo "    SKIP: backup conflict: ${file}"; return 0 ;;
+      3) return 3 ;;
+      *) echo "    FAILED: backup step for ${file}"; return 1 ;;
+    esac
+  fi
+
+  if loudness_write_without_audio_ords "$src" "$file" "${still[@]}"; then
+    echo "    Removed empty audio from ${file}"
+    if (( LOUDNESS_SAVE_ORIGINAL )); then
+      loudness_rollback_note_success "$file" "$backup"
+    fi
+    return 0
+  fi
+  echo "    FAILED: could not remove empty audio from ${file}"
+  if [[ -n "$backup" && -f "$backup" && ! -f "$file" ]]; then
+    restore_original_from_backup "$backup" "$file" || true
+  fi
+  return 1
+}
+
+loudness_offer_drop_empty_tracks() {
+  local file rc=0 failed=0
+
+  (( LOUDNESS_EMPTY_WARN_COUNT > 0 )) || return 0
+  (( SCAN_ONLY )) && return 0
+
+  if (( ! LOUDNESS_DROP_EMPTY_CLI )); then
+    if loudness_wants_wizard_prompts; then
+      echo
+      loudness_read_yn_key "Remove empty audio tracks after a full silence recheck? [Y/n/q]: " Y
+      case "${REPLY^^}" in
+        Q) loudness_quit_now ;;
+        N) LOUDNESS_DROP_EMPTY=0 ;;
+        *) LOUDNESS_DROP_EMPTY=1 ;;
+      esac
+      if (( LOUDNESS_DROP_EMPTY )); then
+        loudness_print_selected 'yes (remove empty audio tracks)'
+      else
+        loudness_print_selected 'no (leave empty audio tracks)'
+      fi
+    else
+      echo "NOTE: empty audio tracks were left in place. Re-run with --drop-empty to remove them after a full silence recheck."
+      return 0
+    fi
+  fi
+  (( LOUDNESS_DROP_EMPTY )) || return 0
+
+  if (( ! LOUDNESS_SAVE_ORIGINAL && ! LOUDNESS_SAVE_ORIGINAL_CLI )) && loudness_wants_wizard_prompts; then
+    prompt_save_original_aside
+  fi
+
+  echo
+  echo "Removing empty audio tracks…"
+  for file in "${!LOUDNESS_EMPTY_TRACKS[@]}"; do
+    echo "  ${file}"
+    rc=0
+    loudness_drop_empty_tracks_in_file "$file" || rc=$?
+    if (( rc == 3 )); then
+      loudness_quit_now
+    fi
+    (( rc == 0 )) || failed=1
+  done
+  return "$failed"
 }
 
 scan_media_files_with_report() {
@@ -5237,11 +5575,20 @@ scan_media_files_with_report() {
   NORMALIZE_STATUS=()
 
   init_report_column_widths
-  print_report_table_heade
+  print_report_table_header
   LOUDNESS_SCAN_RAN=1
 
+  if loudness_boxes_available; then
+    LOUDNESS_USE_BOXES=1
+  else
+    LOUDNESS_USE_BOXES=0
+  fi
+
   for file in "${MEDIA_FILES[@]}"; do
+    LOUDNESS_BLOCK_LINES=()
+    LOUDNESS_BLOCK_EXTRA=0
     scan_one_media_file "$file"
+    loudness_flush_file_block
   done
 
   LOUDNESS_SCAN_PROC_SEC=$(( SECONDS - scan_start ))
@@ -6204,6 +6551,8 @@ if (( SCAN_ONLY )); then
   return_code=0
   exit 0
 fi
+
+loudness_offer_drop_empty_tracks || true
 
 if loudness_wants_wizard_prompts; then
   prompt_offer_normalize_after_scan
