@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261220.075619 - empty-audio questions list every answer; f processes files already answered yes
 # v. 20261220.073932 - ask about empty audio tracks file by file, in batches, and reprint that file's scan box
 # v. 20261219.234851 - suggest and remove empty audio tracks after a full silence recheck; box files that have track notes when boxes is installed
 # v. 20261206.173936 - early exit (ffmpeg missing) must not call cleanup helpers that are not defined yet
@@ -49,6 +50,7 @@
 # v. 20260801.144550 - normalize: map streams individually; skip MP4-unmappable timecode (tmcd) only
 # v. 20260716.163224 - versioning format v. YYYYMMDD.HH24MISS
 
+# 2026.12.20 - v. 0.5.68 - Each empty-audio question lists every answer on its own line. Y rechecks this file and removes audio that is still empty. n leaves the file. a does the same as Y for this file and the rest of the batch. f rechecks and removes files already answered yes in this batch, then asks the current file again. q stops after rechecking files already answered yes. --drop-empty still removes every track that stays empty, without asking. --scan-only only prints the suggestion. A non-interactive run without --drop-empty leaves empty tracks in place.
 # 2026.12.20 - v. 0.5.67 - After the scan, an interactive run asks about empty audio one file at a time, in the same batches as normalization. Each question reprints that file's scan block. Y rechecks that file and removes tracks that are still empty. n leaves the file. a does the same as Y for this file and the rest of the batch. q stops; files already accepted in the batch are still rechecked. --drop-empty still removes every track that stays empty, without asking. --scan-only only prints the suggestion. A non-interactive run without --drop-empty leaves empty tracks in place.
 # 2026.12.19 - v. 0.5.66 - An empty audio track is suggested for removal. The scan prints that suggestion under the file and leaves out the repeated WARNING line. When boxes is installed, a file with track lines or a suggestion is drawn in a box. After the scan, empty tracks are removed only when a full remeasure still finds peak and average at or below -70 dB. A file whose audio is entirely silent keeps the picture and loses the audio. --drop-empty does that without asking. --scan-only only prints the suggestion.
 # 2026.12.06 - v. 0.5.65 - leaving before the loudness helpers exist (for example ffmpeg was declined) no longer prints "command not found" from the exit trap
@@ -276,10 +278,12 @@ Options:
   --drop-empty         After the scan, remove audio tracks that are still empty
                        on a full remeasure. Without this option, an interactive
                        run reprints each file that has an empty track and asks
-                       about that file, in batches. Y rechecks the file and
-                       removes tracks that are still empty. n leaves the file.
-                       a accepts this file and the rest of the batch. q stops
-                       after rechecking files already accepted in the batch.
+                       about that file, in batches. Each question lists every
+                       answer. Y rechecks the file and removes tracks that are
+                       still empty. n leaves the file. a accepts this file and
+                       the rest of the batch. f processes files already answered
+                       yes in this batch, then asks the current file again.
+                       q stops after rechecking files already answered yes.
                        --scan-only never removes tracks. A non-interactive run
                        without --drop-empty leaves empty tracks in place.
   --scan-percent N     Fraction of each large file to measure (1–100; default 100).
@@ -5576,34 +5580,32 @@ loudness_remove_empty_tracks_in_files() {
 }
 
 loudness_read_drop_empty_file_choice() {
-  local answer="" key=""
-
   if ! loudness_is_interactive; then
-    REPLY=N
+    REPLY=n
     return 0
   fi
 
-  while true; do
-    loudness_printf_prompt '%s Remove empty audio from this file after a full silence recheck? [Y/n/a/q]: ' "$(loudness_prompt_ts)"
-    flush_stdin
-    answer="$(loudness_read_arrow_yn_byte "$LOUDNESS_READ_TIMEOUT")"
-    echo
-    [[ -n "$answer" ]] || answer=Y
-    key="$(loudness_choice "$answer")"
-    case "$key" in
-      y|1) REPLY=Y; return 0 ;;
-      n|2) REPLY=N; return 0 ;;
-      a) REPLY=A; return 0 ;;
-      q|e) REPLY=Q; return 0 ;;
-      *) echo 'Press Y, n, a, or q.' ;;
-    esac
-  done
+  loudness_print_question 'Remove empty audio from this file after a full silence recheck?'
+  loudness_init_colors
+  loudness_arrow_menu y \
+    "y|Recheck this file and remove audio that is still empty (default)" \
+    "n|Leave empty audio in this file" \
+    "a|Recheck this file and the rest of this batch, and remove audio that is still empty" \
+    "f|Process files answered yes so far, then ask this file again" \
+    "q|Stop after rechecking files already answered yes in this batch"
+  case "$(loudness_choice "$REPLY")" in
+    n) REPLY=N ;;
+    a) REPLY=A ;;
+    f) REPLY=F ;;
+    q) REPLY=Q ;;
+    *) REPLY=Y ;;
+  esac
 }
 
 loudness_offer_drop_empty_tracks() {
   local file failed=0
   local nfiles=0 batch_size=50 idx=0 batch_end=0 batch_n=0 batch_no=0
-  local q=0 r=0 stop=0
+  local q=0 r=0 stop=0 processed_now=0
   local -a accepted=()
 
   LOUDNESS_DROP_FAILED=0
@@ -5645,13 +5647,15 @@ loudness_offer_drop_empty_tracks() {
     batch_no=$(( idx / batch_size + 1 ))
     accepted=()
     stop=0
+    processed_now=0
 
     if (( nfiles > 1 )); then
       echo
       echo "Batch ${batch_no}: ${batch_n} file(s)"
     fi
 
-    for (( q = idx; q < batch_end; q++ )); do
+    q=$idx
+    while (( q < batch_end )); do
       file="${LOUDNESS_EMPTY_FILES[$q]}"
       echo
       if (( batch_n > 1 )); then
@@ -5667,6 +5671,7 @@ loudness_offer_drop_empty_tracks() {
           ;;
         N)
           loudness_print_selected "no (leave empty audio in this file)"
+          q=$((q + 1))
           ;;
         A)
           loudness_print_selected 'yes for this file and the rest of this batch'
@@ -5675,9 +5680,21 @@ loudness_offer_drop_empty_tracks() {
           done
           break
           ;;
+        F)
+          loudness_print_selected 'process files answered yes so far'
+          if (( ${#accepted[@]} == 0 )); then
+            echo "Nothing to process yet. No file in this batch has been answered yes."
+          else
+            loudness_remove_empty_tracks_in_files "${accepted[@]}"
+            failed=$LOUDNESS_DROP_FAILED
+            processed_now=1
+            accepted=()
+          fi
+          ;;
         *)
           loudness_print_selected 'yes (recheck and remove empty audio from this file)'
           accepted+=("$file")
+          q=$((q + 1))
           ;;
       esac
     done
@@ -5685,7 +5702,7 @@ loudness_offer_drop_empty_tracks() {
     if (( ${#accepted[@]} > 0 )); then
       loudness_remove_empty_tracks_in_files "${accepted[@]}"
       failed=$LOUDNESS_DROP_FAILED
-    elif (( ! stop )); then
+    elif (( ! stop && ! processed_now )); then
       echo
       echo "No empty audio selected in this batch."
     fi
