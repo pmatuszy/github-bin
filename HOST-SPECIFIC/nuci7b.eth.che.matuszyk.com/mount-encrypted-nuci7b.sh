@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261220.210050 - do not treat "device is in use" fsck abort as inconsistency; mount when the device is already mounted or busy
 # v. 20261219.153154 - skip password when both targets are mounted; add --dismount/-d
 # v. 20261219.152642 - stamp only the main mount, fsck, SMR, NFS, and exportfs steps
 # v. 20261219.150315 - print end-of-run SUMMARY with timings like the other scripts
@@ -21,6 +22,8 @@
 # Before vgchange, offer to run smr-disks-timeout.sh for the Buffalo SMR disks.
 # Reuse an already-open LUKS mapper so umount without luksClose can be mounted again.
 # Repair filesystem inconsistencies before mount; refuse to mount if they remain.
+# If fsck aborts because the device is in use, that is not an inconsistency:
+# mount the device at the requested path, or bind it there if it is mounted elsewhere.
 # Print a SUMMARY with timings at the end of the run.
 # Stamp only the main steps with [ YYYY.MM.DD HH:MM:SS ].
 # Skip the password when /mnt/luks-raid1-A and /mnt/luks-buffalo2 are already mounted.
@@ -198,28 +201,62 @@ run_fsck_command() {
 ################################################################################
   local device="$1"
   local mode="$2"
-  local fstype
+  local fstype rc
   fstype="$(lsblk -no FSTYPE "$device" | awk 'NF { print; exit }')"
+  FSCK_LAST_OUTPUT=""
 
   if [[ "$fstype" == ext4 ]]; then
     if [[ "$mode" == repair ]]; then
-      fsck.ext4 -f -y "$device"
+      FSCK_LAST_OUTPUT="$(fsck.ext4 -f -y "$device" 2>&1)"
     else
-      fsck.ext4 -f -p "$device"
+      FSCK_LAST_OUTPUT="$(fsck.ext4 -f -p "$device" 2>&1)"
     fi
   else
     if [[ "$mode" == repair ]]; then
-      fsck -y -C -M -R -T "$device"
+      FSCK_LAST_OUTPUT="$(fsck -y -C -M -R -T "$device" 2>&1)"
     else
-      fsck -C -M -R -T "$device"
+      FSCK_LAST_OUTPUT="$(fsck -C -M -R -T "$device" 2>&1)"
     fi
   fi
+  rc=$?
+  [[ -n "$FSCK_LAST_OUTPUT" ]] && printf '%s\n' "$FSCK_LAST_OUTPUT"
+  return "$rc"
+}
+
+# e2fsck exit 8 with "is in use" / "is mounted" means it could not open the device
+# exclusively. That does not mean the filesystem is inconsistent.
+fsck_output_says_in_use() {
+  printf '%s\n' "${FSCK_LAST_OUTPUT:-}" | grep -Eqi 'is in use|is mounted'
+}
+
+FSCK_BUSY=0
+
+same_block_device() {
+  local a="$1" b="$2"
+  [[ -b "$a" && -b "$b" ]] || return 1
+  [[ "$(stat -Lc '%t:%T' "$a" 2>/dev/null)" == "$(stat -Lc '%t:%T' "$b" 2>/dev/null)" ]]
+}
+
+# Print mount points where this whole block device is visible in this namespace.
+# Bind mounts of a subdirectory (SOURCE contains "[/...]") are not listed,
+# because binding one of those would expose only that subdirectory.
+mounted_targets_for_device() {
+  local device="$1" src target
+  [[ -b "$device" ]] || return 0
+  while read -r src target; do
+    [[ -n "$src" && -n "$target" ]] || continue
+    [[ "$src" == *'['* ]] && continue
+    if same_block_device "$device" "$src"; then
+      printf '%s\n' "$target"
+    fi
+  done < <(findmnt -rn -o SOURCE,TARGET 2>/dev/null)
 }
 ################################################################################
 run_fsck() {
 ################################################################################
 local device="$1"
 local return_code=0
+FSCK_BUSY=0
 
 echo "$(mount_ts) fsck start $device"
 
@@ -242,6 +279,12 @@ if fsck_exit_is_ok "$return_code"; then
   return 0
 fi
 
+if fsck_output_says_in_use; then
+  echo "$(mount_ts) fsck preen exit $return_code: $device is in use, so fsck could not check it"
+  FSCK_BUSY=1
+  return 1
+fi
+
 echo "$(mount_ts) fsck preen exit $return_code; starting repair (-y)"
 
 run_fsck_command "$device" repair
@@ -249,6 +292,11 @@ return_code=$?
 echo "$(mount_ts) fsck repair exit $return_code; verifying"
 
 if ! fsck_exit_is_ok "$return_code"; then
+  if fsck_output_says_in_use; then
+    echo "$(mount_ts) fsck repair exit $return_code: $device is in use, so fsck could not check it"
+    FSCK_BUSY=1
+    return 1
+  fi
   echo "$(mount_ts) repair fsck did not leave $device consistent"
   return 1
 fi
@@ -303,7 +351,44 @@ else
   fi
 fi
 
+local -a existing_mounts=()
+local existing=""
+mapfile -t existing_mounts < <(mounted_targets_for_device "$mapper_path")
+if (( ${#existing_mounts[@]} )); then
+  existing="${existing_mounts[0]}"
+  echo "$(mount_ts) $mapper_path is already mounted at $existing; skipping fsck"
+  if [[ ! -d "$2" ]]; then
+    mkdir -p "$2"
+  fi
+  if mount --bind "$existing" "$2"; then
+    echo "$(mount_ts) bind-mounted $existing at $2"
+    MOUNT_LAST_RESULT="SUCCESSFUL (bind from $existing)"
+  else
+    echo "$(mount_ts) CANNOT MOUNT $1 at $2: bind mount from $existing failed"
+    MOUNT_LAST_RESULT="CANNOT MOUNT (bind mount failed)"
+  fi
+  return
+fi
+
 if ! run_fsck "$mapper_path"; then
+  if (( FSCK_BUSY )); then
+    echo "$(mount_ts) $mapper_path is in use, but it is not mounted at $2"
+    echo "$(mount_ts) skipping fsck and trying to mount $mapper_path at $2"
+    if command -v fuser >/dev/null 2>&1; then
+      fuser -v "$mapper_path" 2>&1 || true
+    fi
+    if [[ ! -d "$2" ]]; then
+      mkdir -p "$2"
+    fi
+    if mount -o "$3" "$mapper_path" "$2"; then
+      echo "$(mount_ts) mount $2 SUCCESSFUL (fsck skipped because the device was in use)"
+      MOUNT_LAST_RESULT="SUCCESSFUL (fsck skipped: device in use)"
+    else
+      echo "$(mount_ts) CANNOT MOUNT $1 at $2: device is in use and mount failed"
+      MOUNT_LAST_RESULT="CANNOT MOUNT (device in use)"
+    fi
+    return
+  fi
   echo "$(mount_ts) CANNOT MOUNT $1 at $2: filesystem is inconsistent and fsck could not repair it"
   MOUNT_LAST_RESULT="CANNOT MOUNT (fsck failed)"
   return
@@ -473,7 +558,17 @@ fi
 # mount_fs_master /dev/vg_crypto_20240714_NO-MIRRROR/lv_crypto_20240714_NO-MIRRROR /mnt/luks-NO-MIRROR noatime,data=writeback,barrier=0,nobh,errors=remount-ro
 
 echo
-"${SCRIPT_DF_BIN:-/bin/df}" -h /encrypted /mnt/luks-buffalo2 /mnt/luks-raidsonic
+df_paths=()
+for df_path in /encrypted /mnt/luks-buffalo2 /mnt/luks-raidsonic; do
+  if [[ -e "$df_path" ]]; then
+    df_paths+=("$df_path")
+  else
+    echo "$(mount_ts) df: $df_path does not exist"
+  fi
+done
+if (( ${#df_paths[@]} )); then
+  "${SCRIPT_DF_BIN:-/bin/df}" -h "${df_paths[@]}"
+fi
 
 echo
 echo "$(mount_ts) restarting NFS server"
