@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261220.210736 - dismount: release NFS exports first, show what keeps a busy mount, and honor a path after --dismount
 # v. 20261220.210050 - do not treat "device is in use" fsck abort as inconsistency; mount when the device is already mounted or busy
 # v. 20261219.153154 - skip password when both targets are mounted; add --dismount/-d
 # v. 20261219.152642 - stamp only the main mount, fsck, SMR, NFS, and exportfs steps
@@ -12,6 +13,7 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260716.164840 - add -h/--help, -v/--version, --no_startup_delay
 
+# 2026.12.20 - dismount releases NFS exports first, shows what keeps a busy mount, and honors a path after --dismount
 # 2026.10.06 - disk listing uses /bin/df so a shell df function cannot hide the byte count
 # 2026.05.26 - user-facing messages translated from Polish to English
 # 2023.03.27 - v. 0.1 - initial release
@@ -28,11 +30,14 @@
 # Stamp only the main steps with [ YYYY.MM.DD HH:MM:SS ].
 # Skip the password when /mnt/luks-raid1-A and /mnt/luks-buffalo2 are already mounted.
 # --dismount / -d umounts those targets, closes LUKS, and deactivates their LV/VG.
+# A path after --dismount limits the dismount to that mount point.
+# Before umount, NFS exports are released and the NFS server is stopped.
+# A busy umount lists the processes and nested mounts that are using it.
 #
 
 show_help() {
   cat <<EOF
-Usage: $(script_live_basename) [-h|--help] [-v|--version] [-d|--dismount] [--no_startup_delay]
+Usage: $(script_live_basename) [-h|--help] [-v|--version] [-d|--dismount [MOUNTPOINT]] [--no_startup_delay]
 
 mount_fs_master /dev/vg_crypto_raidsonic/lv_do_luksa_raidsonic  /mnt/luks-raidsonic noatime
 
@@ -48,13 +53,20 @@ password, SMR prompt, and vgchange are skipped.
 
 --dismount / -d umounts those two targets, closes their LUKS mappers,
 and deactivates their LV and VG. Other volume groups stay active.
-A busy umount stops that volume and leaves its mapper and VG open.
+--dismount /mnt/luks-buffalo2 or --dismount /mnt/luks-raid1-A dismounts
+only that mount point.
+Before umount, NFS exports are released with exportfs -ua and
+nfs-kernel-server is stopped, because an export can keep the mount busy.
+A busy umount stops that volume, leaves its mapper and VG open, and
+lists the processes and nested mounts using it.
 
 Options:
   -h, --help           Show this help and exit.
   -v, --version        Print script version and exit.
   --history            Print script changelog from the header and exit.
-  -d, --dismount       Umount, close LUKS, and deactivate the target LV/VG.
+  -d, --dismount [MOUNTPOINT]
+                       Umount, close LUKS, and deactivate the target LV/VG.
+                       With MOUNTPOINT, dismount only that mount point.
   --no_startup_delay   Skip random startup delay (recommended for cron).
 EOF
 }
@@ -72,6 +84,8 @@ MOUNT_SCRIPT_START_NS="$(LC_ALL=C date +%s.%N 2>/dev/null || date +%s)"
 . "${profile_location_dir:-$HOME}/bin/_script_header.sh" "${HEADER_EXTRA_ARGS[@]}"
 
 DO_DISMOUNT=0
+DISMOUNT_TARGET=""
+SAW_DISMOUNT_PATH=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     -h|--help) show_help; exit 0 ;;
@@ -79,9 +93,22 @@ while [[ $# -gt 0 ]]; do
     --history) print_script_history; exit 0 ;;
     -d|--dismount) DO_DISMOUNT=1; shift ;;
     --no_startup_delay) shift ;;
-    *) break ;;
+    /mnt/luks-buffalo2|/mnt/luks-buffalo2/|/mnt/luks-raid1-A|/mnt/luks-raid1-A/)
+      SAW_DISMOUNT_PATH=1
+      DISMOUNT_TARGET="${1%/}"
+      shift
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      show_help >&2
+      exit 1
+      ;;
   esac
 done
+if (( SAW_DISMOUNT_PATH && ! DO_DISMOUNT )); then
+  echo "Mount point $DISMOUNT_TARGET is only accepted together with --dismount." >&2
+  exit 1
+fi
 
 MOUNT_PROCESSING_SEC=0
 MOUNT_PROC_MARK=""
@@ -402,6 +429,49 @@ else
   MOUNT_LAST_RESULT="CANNOT MOUNT (mount failed)"
 fi
 }
+show_mount_users() {
+  local mnt="$1"
+  echo "$(mount_ts) mounts under $mnt:"
+  findmnt -R -o TARGET,SOURCE,FSTYPE "$mnt" 2>/dev/null || echo "  (findmnt showed no mounts)"
+  echo "$(mount_ts) processes using $mnt:"
+  if command -v fuser >/dev/null 2>&1; then
+    if ! fuser -vm "$mnt" 2>&1; then
+      echo "  fuser found no process using $mnt"
+    fi
+  else
+    echo "  fuser is not installed"
+  fi
+  if command -v lsof >/dev/null 2>&1; then
+    echo "$(mount_ts) open files under $mnt:"
+    lsof +f -- "$mnt" 2>/dev/null || echo "  lsof found no open files under $mnt"
+  fi
+}
+
+release_nfs_before_dismount() {
+  echo
+  echo "$(mount_ts) releasing NFS exports before dismount"
+  if command -v exportfs >/dev/null 2>&1; then
+    if exportfs -ua; then
+      echo "$(mount_ts) exportfs -ua released NFS exports"
+      MOUNT_EXPORTFS_RESULT="unexported before dismount"
+    else
+      echo "$(mount_ts) exportfs -ua failed"
+      MOUNT_EXPORTFS_RESULT="unexport failed"
+    fi
+  else
+    echo "$(mount_ts) exportfs is not installed"
+  fi
+
+  echo "$(mount_ts) stopping NFS server before dismount"
+  if systemctl stop nfs-kernel-server; then
+    echo "$(mount_ts) NFS server stopped"
+    MOUNT_NFS_RESULT="stopped before dismount"
+  else
+    echo "$(mount_ts) NFS server stop failed"
+    MOUNT_NFS_RESULT="stop failed"
+  fi
+}
+
 ################################################################################
 dismount_fs_master() {
 ################################################################################
@@ -417,8 +487,9 @@ echo "$(mount_ts) ==> dismount $mnt"
 if mountpoint -q "$mnt"; then
   echo "$(mount_ts) umount $mnt"
   if ! umount "$mnt"; then
-    echo "$(mount_ts) CANNOT DISMOUNT $mnt: umount failed"
-    MOUNT_LAST_RESULT="CANNOT DISMOUNT (umount failed)"
+    echo "$(mount_ts) CANNOT DISMOUNT $mnt: umount failed (target is busy)"
+    show_mount_users "$mnt"
+    MOUNT_LAST_RESULT="CANNOT DISMOUNT (umount failed: target is busy)"
     return
   fi
 else
@@ -511,14 +582,23 @@ if (( DO_DISMOUNT )); then
   MOUNT_MODE="dismount"
   MOUNT_SMR_RESULT="not used for dismount"
   mount_processing_begin
+  release_nfs_before_dismount
 
-  MOUNT_LAST_RESULT="not attempted"
-  dismount_fs_master /dev/vg_crypto_buffalo2/lv_do_luksa_buffalo2 /mnt/luks-buffalo2
-  MOUNT_BUFFALO_RESULT="${MOUNT_LAST_RESULT}"
+  if [[ -z "$DISMOUNT_TARGET" || "$DISMOUNT_TARGET" == /mnt/luks-buffalo2 ]]; then
+    MOUNT_LAST_RESULT="not attempted"
+    dismount_fs_master /dev/vg_crypto_buffalo2/lv_do_luksa_buffalo2 /mnt/luks-buffalo2
+    MOUNT_BUFFALO_RESULT="${MOUNT_LAST_RESULT}"
+  else
+    MOUNT_BUFFALO_RESULT="not selected"
+  fi
 
-  MOUNT_LAST_RESULT="not attempted"
-  dismount_fs_master /dev/vg_crypto_20231205/lv_crypto_20231205 /mnt/luks-raid1-A
-  MOUNT_RAID_RESULT="${MOUNT_LAST_RESULT}"
+  if [[ -z "$DISMOUNT_TARGET" || "$DISMOUNT_TARGET" == /mnt/luks-raid1-A ]]; then
+    MOUNT_LAST_RESULT="not attempted"
+    dismount_fs_master /dev/vg_crypto_20231205/lv_crypto_20231205 /mnt/luks-raid1-A
+    MOUNT_RAID_RESULT="${MOUNT_LAST_RESULT}"
+  else
+    MOUNT_RAID_RESULT="not selected"
+  fi
 else
   if all_targets_mounted; then
     echo
@@ -570,22 +650,42 @@ if (( ${#df_paths[@]} )); then
   "${SCRIPT_DF_BIN:-/bin/df}" -h "${df_paths[@]}"
 fi
 
-echo
-echo "$(mount_ts) restarting NFS server"
-if systemctl restart nfs-kernel-server; then
-  MOUNT_NFS_RESULT="restarted"
-else
-  echo "$(mount_ts) NFS server restart failed"
-  MOUNT_NFS_RESULT="restart failed"
-fi
+if (( DO_DISMOUNT )); then
+  echo
+  echo "$(mount_ts) starting NFS server again after dismount"
+  if systemctl start nfs-kernel-server; then
+    MOUNT_NFS_RESULT="${MOUNT_NFS_RESULT}; started again"
+  else
+    echo "$(mount_ts) NFS server start failed"
+    MOUNT_NFS_RESULT="${MOUNT_NFS_RESULT}; start failed"
+  fi
 
-echo
-echo "$(mount_ts) exportfs -av"
-if exportfs -av; then
-  MOUNT_EXPORTFS_RESULT="ok"
+  echo
+  echo "$(mount_ts) exportfs -av"
+  if exportfs -av; then
+    MOUNT_EXPORTFS_RESULT="${MOUNT_EXPORTFS_RESULT}; exported again"
+  else
+    echo "$(mount_ts) exportfs failed (an export path may belong to a dismounted filesystem)"
+    MOUNT_EXPORTFS_RESULT="${MOUNT_EXPORTFS_RESULT}; export again failed"
+  fi
 else
-  echo "$(mount_ts) exportfs failed"
-  MOUNT_EXPORTFS_RESULT="failed"
+  echo
+  echo "$(mount_ts) restarting NFS server"
+  if systemctl restart nfs-kernel-server; then
+    MOUNT_NFS_RESULT="restarted"
+  else
+    echo "$(mount_ts) NFS server restart failed"
+    MOUNT_NFS_RESULT="restart failed"
+  fi
+
+  echo
+  echo "$(mount_ts) exportfs -av"
+  if exportfs -av; then
+    MOUNT_EXPORTFS_RESULT="ok"
+  else
+    echo "$(mount_ts) exportfs failed"
+    MOUNT_EXPORTFS_RESULT="failed"
+  fi
 fi
 echo
 
