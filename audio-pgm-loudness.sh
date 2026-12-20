@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261220.073932 - ask about empty audio tracks file by file, in batches, and reprint that file's scan box
 # v. 20261219.234851 - suggest and remove empty audio tracks after a full silence recheck; box files that have track notes when boxes is installed
 # v. 20261206.173936 - early exit (ffmpeg missing) must not call cleanup helpers that are not defined yet
 # v. 20261120.090500 - curl/df via SCRIPT_CURL_BIN / SCRIPT_DF_BIN (known path, else type -P)
@@ -48,6 +49,7 @@
 # v. 20260801.144550 - normalize: map streams individually; skip MP4-unmappable timecode (tmcd) only
 # v. 20260716.163224 - versioning format v. YYYYMMDD.HH24MISS
 
+# 2026.12.20 - v. 0.5.67 - After the scan, an interactive run asks about empty audio one file at a time, in the same batches as normalization. Each question reprints that file's scan block. Y rechecks that file and removes tracks that are still empty. n leaves the file. a does the same as Y for this file and the rest of the batch. q stops; files already accepted in the batch are still rechecked. --drop-empty still removes every track that stays empty, without asking. --scan-only only prints the suggestion. A non-interactive run without --drop-empty leaves empty tracks in place.
 # 2026.12.19 - v. 0.5.66 - An empty audio track is suggested for removal. The scan prints that suggestion under the file and leaves out the repeated WARNING line. When boxes is installed, a file with track lines or a suggestion is drawn in a box. After the scan, empty tracks are removed only when a full remeasure still finds peak and average at or below -70 dB. A file whose audio is entirely silent keeps the picture and loses the audio. --drop-empty does that without asking. --scan-only only prints the suggestion.
 # 2026.12.06 - v. 0.5.65 - leaving before the loudness helpers exist (for example ffmpeg was declined) no longer prints "command not found" from the exit trap
 # 2026.11.16 - v. 0.5.64 - Scan scope, normalize mode, colors, batch choices, and backup conflict menus use shared script_arrow_menu (Up/Down + Enter).
@@ -273,7 +275,13 @@ Options:
                        arguments still limit what is measured.
   --drop-empty         After the scan, remove audio tracks that are still empty
                        on a full remeasure. Without this option, an interactive
-                       run asks first. --scan-only never removes tracks.
+                       run reprints each file that has an empty track and asks
+                       about that file, in batches. Y rechecks the file and
+                       removes tracks that are still empty. n leaves the file.
+                       a accepts this file and the rest of the batch. q stops
+                       after rechecking files already accepted in the batch.
+                       --scan-only never removes tracks. A non-interactive run
+                       without --drop-empty leaves empty tracks in place.
   --scan-percent N     Fraction of each large file to measure (1–100; default 100).
                        Values below 100 scan the middle portion only (e.g. 50 scans
                        from 25% to 75% of duration). Applies only to files large
@@ -438,6 +446,7 @@ LOUDNESS_BATCH_CHOICE_DECISION=""
 LOUDNESS_BATCH_CHOICE_ACTION=""
 LOUDNESS_SAVE_ORIGINAL="${LOUDNESS_SAVE_ORIGINAL:-0}"
 LOUDNESS_SAVE_ORIGINAL_CLI=0
+LOUDNESS_SAVE_ORIGINAL_ASKED=0
 LOUDNESS_INCLUDE_PERFECT="${LOUDNESS_INCLUDE_PERFECT:-0}"
 LOUDNESS_INCLUDE_PERFECT_CLI=0
 LOUDNESS_REPLACE_BACKUP="${LOUDNESS_REPLACE_BACKUP:-0}"
@@ -1416,7 +1425,7 @@ run_print_cli_only_session() {
 
   cli_setup_print_cli_normalize_queue
 
-  if (( ! LOUDNESS_SAVE_ORIGINAL && ! LOUDNESS_SAVE_ORIGINAL_CLI )); then
+  if (( ! LOUDNESS_SAVE_ORIGINAL && ! LOUDNESS_SAVE_ORIGINAL_CLI && ! LOUDNESS_SAVE_ORIGINAL_ASKED )); then
     loudness_print_cli_only_section 'Backup originals'
     prompt_save_original_aside
   elif (( LOUDNESS_SAVE_ORIGINAL )); then
@@ -2391,6 +2400,10 @@ declare -A LOUDNESS_TRACK_NORM_MEAN=()
 declare -A LOUDNESS_TRACK_NORM_STATUS=()
 declare -A LOUDNESS_TRACK_NORM_ORD=()
 declare -A LOUDNESS_EMPTY_TRACKS=()
+declare -ga LOUDNESS_EMPTY_FILES=()
+declare -gA LOUDNESS_BLOCK_SAVED=()
+declare -gA LOUDNESS_BLOCK_SAVED_N=()
+declare -gA LOUDNESS_BLOCK_SAVED_EXTRA=()
 
 # True when both levels are numbers at or below the empty-track floor.
 loudness_track_is_empty() {
@@ -4949,6 +4962,35 @@ loudness_flush_file_block() {
   LOUDNESS_BLOCK_EXTRA=0
 }
 
+loudness_clear_saved_file_blocks() {
+  LOUDNESS_EMPTY_FILES=()
+  LOUDNESS_BLOCK_SAVED=()
+  LOUDNESS_BLOCK_SAVED_N=()
+  LOUDNESS_BLOCK_SAVED_EXTRA=()
+}
+
+# Keep the queued scan lines so the empty-track question can reprint this file.
+loudness_save_file_block() {
+  local file="$1" i n
+  n=${#LOUDNESS_BLOCK_LINES[@]}
+  LOUDNESS_BLOCK_SAVED_N["$file"]=$n
+  LOUDNESS_BLOCK_SAVED_EXTRA["$file"]=$LOUDNESS_BLOCK_EXTRA
+  for (( i = 0; i < n; i++ )); do
+    LOUDNESS_BLOCK_SAVED["${file}"$'\034'"${i}"]="${LOUDNESS_BLOCK_LINES[$i]}"
+  done
+}
+
+loudness_reprint_saved_file_block() {
+  local file="$1" i n
+  n="${LOUDNESS_BLOCK_SAVED_N[$file]:-0}"
+  LOUDNESS_BLOCK_LINES=()
+  for (( i = 0; i < n; i++ )); do
+    LOUDNESS_BLOCK_LINES+=("${LOUDNESS_BLOCK_SAVED["${file}"$'\034'"${i}"]}")
+  done
+  LOUDNESS_BLOCK_EXTRA="${LOUDNESS_BLOCK_SAVED_EXTRA[$file]:-0}"
+  loudness_flush_file_block
+}
+
 print_report_table_row() {
   local file="$1" max_val="$2" mean_val="$3" status="$4"
   local file_cell max_cell mean_cell line
@@ -5499,48 +5541,163 @@ loudness_drop_empty_tracks_in_file() {
   return 1
 }
 
-loudness_offer_drop_empty_tracks() {
-  local file rc=0 failed=0
+loudness_wants_empty_track_file_prompts() {
+  (( LOUDNESS_DROP_EMPTY_CLI )) && return 1
+  (( SCAN_ONLY )) && return 1
+  (( AUTO_YES )) && return 1
+  (( script_is_run_interactively )) && return 0
+  return 1
+}
 
-  (( LOUDNESS_EMPTY_WARN_COUNT > 0 )) || return 0
-  (( SCAN_ONLY )) && return 0
-
-  if (( ! LOUDNESS_DROP_EMPTY_CLI )); then
-    if loudness_wants_wizard_prompts; then
-      echo
-      loudness_read_yn_key "Remove empty audio tracks after a full silence recheck? [Y/n/q]: " Y
-      case "${REPLY^^}" in
-        Q) loudness_quit_now ;;
-        N) LOUDNESS_DROP_EMPTY=0 ;;
-        *) LOUDNESS_DROP_EMPTY=1 ;;
-      esac
-      if (( LOUDNESS_DROP_EMPTY )); then
-        loudness_print_selected 'yes (remove empty audio tracks)'
-      else
-        loudness_print_selected 'no (leave empty audio tracks)'
-      fi
-    else
-      echo "NOTE: empty audio tracks were left in place. Re-run with --drop-empty to remove them after a full silence recheck."
-      return 0
-    fi
-  fi
-  (( LOUDNESS_DROP_EMPTY )) || return 0
-
-  if (( ! LOUDNESS_SAVE_ORIGINAL && ! LOUDNESS_SAVE_ORIGINAL_CLI )) && loudness_wants_wizard_prompts; then
+loudness_maybe_prompt_save_original_before_drop() {
+  if (( ! LOUDNESS_SAVE_ORIGINAL && ! LOUDNESS_SAVE_ORIGINAL_CLI && ! LOUDNESS_SAVE_ORIGINAL_ASKED )) && loudness_wants_wizard_prompts; then
     prompt_save_original_aside
   fi
+}
 
+# Recheck and remove empty audio from the named files, in the order given.
+# Sets LOUDNESS_DROP_FAILED when a file could not be written.
+loudness_remove_empty_tracks_in_files() {
+  local file rc=0
+
+  (( $# > 0 )) || return 0
+  loudness_maybe_prompt_save_original_before_drop
   echo
   echo "Removing empty audio tracks…"
-  for file in "${!LOUDNESS_EMPTY_TRACKS[@]}"; do
+  for file in "$@"; do
     echo "  ${file}"
     rc=0
     loudness_drop_empty_tracks_in_file "$file" || rc=$?
     if (( rc == 3 )); then
       loudness_quit_now
     fi
-    (( rc == 0 )) || failed=1
+    (( rc == 0 )) || LOUDNESS_DROP_FAILED=1
   done
+}
+
+loudness_read_drop_empty_file_choice() {
+  local answer="" key=""
+
+  if ! loudness_is_interactive; then
+    REPLY=N
+    return 0
+  fi
+
+  while true; do
+    loudness_printf_prompt '%s Remove empty audio from this file after a full silence recheck? [Y/n/a/q]: ' "$(loudness_prompt_ts)"
+    flush_stdin
+    answer="$(loudness_read_arrow_yn_byte "$LOUDNESS_READ_TIMEOUT")"
+    echo
+    [[ -n "$answer" ]] || answer=Y
+    key="$(loudness_choice "$answer")"
+    case "$key" in
+      y|1) REPLY=Y; return 0 ;;
+      n|2) REPLY=N; return 0 ;;
+      a) REPLY=A; return 0 ;;
+      q|e) REPLY=Q; return 0 ;;
+      *) echo 'Press Y, n, a, or q.' ;;
+    esac
+  done
+}
+
+loudness_offer_drop_empty_tracks() {
+  local file failed=0
+  local nfiles=0 batch_size=50 idx=0 batch_end=0 batch_n=0 batch_no=0
+  local q=0 r=0 stop=0
+  local -a accepted=()
+
+  LOUDNESS_DROP_FAILED=0
+  (( LOUDNESS_EMPTY_WARN_COUNT > 0 )) || return 0
+  (( SCAN_ONLY )) && return 0
+
+  nfiles=${#LOUDNESS_EMPTY_FILES[@]}
+  (( nfiles > 0 )) || return 0
+
+  if (( LOUDNESS_DROP_EMPTY_CLI )); then
+    loudness_remove_empty_tracks_in_files "${LOUDNESS_EMPTY_FILES[@]}"
+    return "$LOUDNESS_DROP_FAILED"
+  fi
+
+  if ! loudness_wants_empty_track_file_prompts; then
+    echo "NOTE: empty audio tracks were left in place. Re-run with --drop-empty to remove them after a full silence recheck."
+    return 0
+  fi
+
+  echo
+  if [[ -n "$LOUDNESS_BATCH_SIZE" ]] || (( nfiles > 1 )); then
+    if ! resolve_batch_size; then
+      echo 'ERROR: Invalid batch size.' >&2
+      return 1
+    fi
+  fi
+  [[ "$BATCH_SIZE" =~ ^[1-9][0-9]*$ ]] && batch_size=$BATCH_SIZE
+
+  if (( nfiles == 1 )); then
+    echo "Empty audio tracks: 1 file. Decide for this file."
+  else
+    echo "Empty audio tracks: ${nfiles} files. Decide in batches of ${batch_size}."
+  fi
+
+  while (( idx < nfiles )); do
+    batch_end=$(( idx + batch_size ))
+    (( batch_end > nfiles )) && batch_end=$nfiles
+    batch_n=$(( batch_end - idx ))
+    batch_no=$(( idx / batch_size + 1 ))
+    accepted=()
+    stop=0
+
+    if (( nfiles > 1 )); then
+      echo
+      echo "Batch ${batch_no}: ${batch_n} file(s)"
+    fi
+
+    for (( q = idx; q < batch_end; q++ )); do
+      file="${LOUDNESS_EMPTY_FILES[$q]}"
+      echo
+      if (( batch_n > 1 )); then
+        echo "Question $(( q - idx + 1 )) of ${batch_n}"
+      fi
+      loudness_reprint_saved_file_block "$file"
+      loudness_read_drop_empty_file_choice
+      case "$REPLY" in
+        Q)
+          loudness_print_selected 'quit'
+          stop=1
+          break
+          ;;
+        N)
+          loudness_print_selected "no (leave empty audio in this file)"
+          ;;
+        A)
+          loudness_print_selected 'yes for this file and the rest of this batch'
+          for (( r = q; r < batch_end; r++ )); do
+            accepted+=("${LOUDNESS_EMPTY_FILES[$r]}")
+          done
+          break
+          ;;
+        *)
+          loudness_print_selected 'yes (recheck and remove empty audio from this file)'
+          accepted+=("$file")
+          ;;
+      esac
+    done
+
+    if (( ${#accepted[@]} > 0 )); then
+      loudness_remove_empty_tracks_in_files "${accepted[@]}"
+      failed=$LOUDNESS_DROP_FAILED
+    elif (( ! stop )); then
+      echo
+      echo "No empty audio selected in this batch."
+    fi
+
+    if (( stop )); then
+      LOUDNESS_STOPPED_BY_USER=yes
+      return_code=0
+      exit 0
+    fi
+    idx=$batch_end
+  done
+
   return "$failed"
 }
 
@@ -5553,6 +5710,7 @@ scan_media_files_with_report() {
   ROW_STATUS=()
   LOUDNESS_EMPTY_WARN_COUNT=0
   LOUDNESS_NODATA_WARN_COUNT=0
+  loudness_clear_saved_file_blocks
   if (( ${#LOUDNESS_TRACK_NORM[@]} > 0 )); then
     local norm_key
     for norm_key in "${!LOUDNESS_TRACK_NORM[@]}"; do
@@ -5588,6 +5746,10 @@ scan_media_files_with_report() {
     LOUDNESS_BLOCK_LINES=()
     LOUDNESS_BLOCK_EXTRA=0
     scan_one_media_file "$file"
+    if [[ -n "${LOUDNESS_EMPTY_TRACKS[$file]:-}" ]]; then
+      loudness_save_file_block "$file"
+      LOUDNESS_EMPTY_FILES+=("$file")
+    fi
     loudness_flush_file_block
   done
 
@@ -5768,6 +5930,7 @@ prompt_save_original_aside() {
     N) LOUDNESS_SAVE_ORIGINAL=0 ;;
     *) LOUDNESS_SAVE_ORIGINAL=1 ;;
   esac
+  LOUDNESS_SAVE_ORIGINAL_ASKED=1
   if (( LOUDNESS_SAVE_ORIGINAL )); then
     loudness_print_selected 'yes (*.original-backup.<ext>)'
     cli_equiv_note 'CLI: --save-original'
@@ -5890,8 +6053,8 @@ loudness_read_normalize_batch_choice() {
 prompt_batch_size_interactive() {
   local input=""
 
-  loudness_print_question 'Batch size for per-file normalize prompts?'
-  echo '  Default: 50 (ask about N files, then normalize selected before next batch)'
+  loudness_print_question 'Batch size for per-file prompts?'
+  echo '  Default: 50 (ask about N files, then apply the selected files before the next batch)'
   echo '  [q/e] Quit'
   loudness_printf_prompt '%s Batch size [50]: ' "$(loudness_prompt_ts)"
   loudness_prompt_wait_begin
@@ -6613,7 +6776,7 @@ if (( ${#NORMALIZE_FILES[@]} == 0 )); then
   exit 1
 fi
 
-if (( ! LOUDNESS_SAVE_ORIGINAL && ! LOUDNESS_SAVE_ORIGINAL_CLI )) && loudness_wants_wizard_prompts; then
+if (( ! LOUDNESS_SAVE_ORIGINAL && ! LOUDNESS_SAVE_ORIGINAL_CLI && ! LOUDNESS_SAVE_ORIGINAL_ASKED )) && loudness_wants_wizard_prompts; then
   prompt_save_original_aside
 fi
 
