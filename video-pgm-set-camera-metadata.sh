@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261220.101906 - [c] on the camera profile question also skips later files with the same Current
 # v. 20261220.101524 - [c] skips this file and later files with the same Current until the end of the run
 # v. 20261219.231000 - [s] remembers every Current Make/Model/Comment answered for the rest of the run
 # v. 20261219.230321 - Current/Proposed title row is separated by dashes; titles are coloured when colours are on
@@ -30,6 +31,8 @@
 # v. 20261115.091000 - Contour profile is Contour+2 only (drop ROAM/GPS generics)
 # v. 20261115.090000 - initial: set Make/Model/Comment camera profiles (Contour, GoPro, 70mai, custom)
 #
+# 2026.12.20 - v. 0.1.26 - [c] is also on the camera profile question. It skips this file and every
+#   later file whose Current Make, Model, and Comment are the same, until the end of the run.
 # 2026.12.20 - v. 0.1.25 - [c] on the tag question skips this file and every later file whose Current
 #   Make, Model, and Comment are the same, until the end of the run. A later [s] for that same Current
 #   writes Proposed again instead of skipping.
@@ -181,6 +184,7 @@ the batch's questions:
   [s] Same guess: use this profile for later files with the same guess
   [b] Begin apply now — write answers so far; ask the rest late
   [z] Change batch size (extends or shortens this decide round)
+  [c] Same Current: skip this file and later files with the same Current, until the end of the run
   [n] Skip this file
   [q] Quit (abandons unapplied plans for the current batch)
   If there is no guess, choose a profile number explicitly (no default).
@@ -1691,6 +1695,7 @@ scm_resolve_profile_for_file() {
     menu_items+=(
       "b|Begin apply now — write answers so far; ask remaining files later"
       "z|Change batch size (currently ${BATCH_SIZE})"
+      "c|Same Current: skip this file and later files with the same Current, until the end of the run"
       "n|Skip this file"
       "q|Quit"
     )
@@ -1768,6 +1773,12 @@ scm_resolve_profile_for_file() {
         fi
         continue
         ;;
+      c)
+        scm_print_selected "c = Same Current: skip this file and later files with the same Current, until the end of the run"
+        scm_remember_skip_current
+        echo "$(scm_ts) Later files with this Current Make, Model, and Comment will be skipped until the end of the run."
+        return 4
+        ;;
       n)
         scm_print_selected "n = Skip this file"
         return 4
@@ -1778,7 +1789,7 @@ scm_resolve_profile_for_file() {
         ;;
     esac
     if ! choice="$(scm_profile_id_from_choice "$choice")"; then
-      echo "$(scm_ts) Unknown choice: ${REPLY}. Use a number from the list, s, n, or q."
+      echo "$(scm_ts) Unknown choice: ${REPLY}. Use a number from the list, s, c, n, or q."
       continue
     fi
     case "$choice" in
