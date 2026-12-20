@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261220.101524 - [c] skips this file and later files with the same Current until the end of the run
 # v. 20261219.231000 - [s] remembers every Current Make/Model/Comment answered for the rest of the run
 # v. 20261219.230321 - Current/Proposed title row is separated by dashes; titles are coloured when colours are on
 # v. 20261219.225605 - Current/Proposed table uses boxes when installed; plain table otherwise
@@ -29,6 +30,9 @@
 # v. 20261115.091000 - Contour profile is Contour+2 only (drop ROAM/GPS generics)
 # v. 20261115.090000 - initial: set Make/Model/Comment camera profiles (Contour, GoPro, 70mai, custom)
 #
+# 2026.12.20 - v. 0.1.25 - [c] on the tag question skips this file and every later file whose Current
+#   Make, Model, and Comment are the same, until the end of the run. A later [s] for that same Current
+#   writes Proposed again instead of skipping.
 # 2026.12.19 - v. 0.1.24 - [s] on the tag question remembers every answered Current Make, Model, and
 #   Comment for the rest of the run. A later file with a Current that was already answered gets the
 #   same Proposed tags, even after a different camera was answered in between.
@@ -195,6 +199,7 @@ the batch's questions:
       Later files with a Current that was already answered with [s] reuse that answer.
   [y] Overwrite with the profile
   [k] Keep current tags on this file
+  [c] Same Current: skip this file and later files with the same Current, until the end of the run
   [a] Overwrite this and every later file that differs
   [K] Keep existing tags for the rest of this run (only tag fully empty files)
   [b] Begin apply now — write answers so far; ask the rest late
@@ -776,6 +781,99 @@ scm_clear_same_current() {
   SAME_WANT_COMMENTS=()
   SAME_WANT_LABELS=()
   SCM_SAME_CURRENT_HIT=0
+}
+
+scm_forget_same_current_triple() {
+  local i n
+  local -a makes=() models=() comments=() want_makes=() want_models=() want_comments=() labels=()
+  n=${#SAME_CUR_MAKES[@]}
+  for (( i = 0; i < n; i++ )); do
+    if [[ "${SAME_CUR_MAKES[$i]}" == "${SCM_CUR_MAKE}" \
+      && "${SAME_CUR_MODELS[$i]}" == "${SCM_CUR_MODEL}" \
+      && "${SAME_CUR_COMMENTS[$i]}" == "${SCM_CUR_COMMENT}" ]]; then
+      continue
+    fi
+    makes+=("${SAME_CUR_MAKES[$i]}")
+    models+=("${SAME_CUR_MODELS[$i]}")
+    comments+=("${SAME_CUR_COMMENTS[$i]}")
+    want_makes+=("${SAME_WANT_MAKES[$i]}")
+    want_models+=("${SAME_WANT_MODELS[$i]}")
+    want_comments+=("${SAME_WANT_COMMENTS[$i]}")
+    labels+=("${SAME_WANT_LABELS[$i]}")
+  done
+  SAME_CUR_MAKES=("${makes[@]}")
+  SAME_CUR_MODELS=("${models[@]}")
+  SAME_CUR_COMMENTS=("${comments[@]}")
+  SAME_WANT_MAKES=("${want_makes[@]}")
+  SAME_WANT_MODELS=("${want_models[@]}")
+  SAME_WANT_COMMENTS=("${want_comments[@]}")
+  SAME_WANT_LABELS=("${labels[@]}")
+  if (( ${#SAME_CUR_MAKES[@]} == 0 )); then
+    ALWAYS_SAME_CURRENT=0
+  fi
+}
+
+# Remember one [c] answer: later files with this Current are skipped.
+scm_remember_skip_current() {
+  local i n
+  scm_forget_same_current_triple
+  n=${#SKIP_CUR_MAKES[@]}
+  for (( i = 0; i < n; i++ )); do
+    if [[ "${SKIP_CUR_MAKES[$i]}" == "${SCM_CUR_MAKE}" \
+      && "${SKIP_CUR_MODELS[$i]}" == "${SCM_CUR_MODEL}" \
+      && "${SKIP_CUR_COMMENTS[$i]}" == "${SCM_CUR_COMMENT}" ]]; then
+      ALWAYS_SKIP_SAME_CURRENT=1
+      return 0
+    fi
+  done
+  SKIP_CUR_MAKES+=("$SCM_CUR_MAKE")
+  SKIP_CUR_MODELS+=("$SCM_CUR_MODEL")
+  SKIP_CUR_COMMENTS+=("$SCM_CUR_COMMENT")
+  ALWAYS_SKIP_SAME_CURRENT=1
+}
+
+scm_forget_skip_current_triple() {
+  local i n
+  local -a makes=() models=() comments=()
+  n=${#SKIP_CUR_MAKES[@]}
+  for (( i = 0; i < n; i++ )); do
+    if [[ "${SKIP_CUR_MAKES[$i]}" == "${SCM_CUR_MAKE}" \
+      && "${SKIP_CUR_MODELS[$i]}" == "${SCM_CUR_MODEL}" \
+      && "${SKIP_CUR_COMMENTS[$i]}" == "${SCM_CUR_COMMENT}" ]]; then
+      continue
+    fi
+    makes+=("${SKIP_CUR_MAKES[$i]}")
+    models+=("${SKIP_CUR_MODELS[$i]}")
+    comments+=("${SKIP_CUR_COMMENTS[$i]}")
+  done
+  SKIP_CUR_MAKES=("${makes[@]}")
+  SKIP_CUR_MODELS=("${models[@]}")
+  SKIP_CUR_COMMENTS=("${comments[@]}")
+  if (( ${#SKIP_CUR_MAKES[@]} == 0 )); then
+    ALWAYS_SKIP_SAME_CURRENT=0
+  fi
+}
+
+scm_clear_skip_current() {
+  ALWAYS_SKIP_SAME_CURRENT=0
+  SKIP_CUR_MAKES=()
+  SKIP_CUR_MODELS=()
+  SKIP_CUR_COMMENTS=()
+}
+
+# True when Current Make/Model/Comment match a triple remembered by [c].
+scm_tags_match_skip_current() {
+  local i n
+  (( ALWAYS_SKIP_SAME_CURRENT )) || return 1
+  n=${#SKIP_CUR_MAKES[@]}
+  for (( i = 0; i < n; i++ )); do
+    if [[ "${SCM_CUR_MAKE}" == "${SKIP_CUR_MAKES[$i]}" \
+      && "${SCM_CUR_MODEL}" == "${SKIP_CUR_MODELS[$i]}" \
+      && "${SCM_CUR_COMMENT}" == "${SKIP_CUR_COMMENTS[$i]}" ]]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 # True when Current Make/Model/Comment match a triple remembered by [s].
@@ -1743,6 +1841,14 @@ scm_decide_file() {
     return 0
   fi
 
+  # [c] rest-of-run: same Current as a file already skipped with [c].
+  if (( ALWAYS_SKIP_SAME_CURRENT )) && scm_tags_match_skip_current; then
+    SKIPPED=$((SKIPPED + 1))
+    scm_print_decide_slot "skipped (same Current): ${f##*/}"
+    echo "$(scm_ts) Skipped (same Current, for the rest of this run): ${f##*/}"
+    return 0
+  fi
+
   auto=0
   if (( DO_YES )) || (( ! script_is_run_interactively )); then
     auto=1
@@ -1864,6 +1970,7 @@ scm_decide_file() {
       "s|Same Current as above: write Proposed, for this file and the rest of this run"
       "y|Overwrite with ${SCM_CAMERA_LABEL}"
       "k|Keep current tags on this file"
+      "c|Same Current: skip this file and later files with the same Current, until the end of the run"
       "a|Overwrite this and every later file that differs"
       "R|Keep existing tags for the rest of this run (only tag fully empty files)"
       "b|Begin apply now — write answers so far; ask remaining files later"
@@ -1871,7 +1978,7 @@ scm_decide_file() {
       "n|Skip this file"
       "q|Quit (abandon this batch's pending writes)"
     )
-    keys="$(scm_keys "$def" m s y k a K b z n q)"
+    keys="$(scm_keys "$def" m s y k c a K b z n q)"
   else
     menu_opts=(
       "y|Apply this file"
@@ -1987,10 +2094,23 @@ scm_decide_file() {
         ALWAYS_APPLY=0
         ALWAYS_APPLY_EMPTY=0
         ALWAYS_KEEP_EXISTING=0
+        scm_forget_skip_current_triple
         scm_remember_same_current
         echo "$(scm_ts) Queued (overwrite): ${f##*/}"
         scm_queue_write "$f" "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT" "same Current"
         echo "$(scm_ts) Later files with this Current Make, Model, and Comment will get ${SCM_CAMERA_LABEL}."
+        return 0
+        ;;
+      c)
+        if (( ! has_existing )); then
+          echo "$(scm_ts) [c] is only for files that already have some tags."
+          continue
+        fi
+        scm_print_selected "c = Same Current: skip this file and later files with the same Current, until the end of the run"
+        scm_remember_skip_current
+        SKIPPED=$((SKIPPED + 1))
+        echo "$(scm_ts) Skipped: ${f##*/}"
+        echo "$(scm_ts) Later files with this Current Make, Model, and Comment will be skipped until the end of the run."
         return 0
         ;;
       k)
@@ -2005,6 +2125,7 @@ scm_decide_file() {
           ALWAYS_APPLY=0
           ALWAYS_APPLY_EMPTY=0
           scm_clear_same_current
+          scm_clear_skip_current
           KEPT=$((KEPT + 1))
           echo "$(scm_ts) Kept existing tags: ${f##*/}"
           echo "$(scm_ts) Will keep existing tags for later files; only fully empty files get ${SCM_CAMERA_LABEL}."
@@ -2025,6 +2146,7 @@ scm_decide_file() {
         ALWAYS_APPLY=0
         ALWAYS_APPLY_EMPTY=0
         scm_clear_same_current
+        scm_clear_skip_current
         KEPT=$((KEPT + 1))
         echo "$(scm_ts) Kept existing tags: ${f##*/}"
         echo "$(scm_ts) Will keep existing tags for later files; only fully empty files get ${SCM_CAMERA_LABEL}."
@@ -2037,6 +2159,7 @@ scm_decide_file() {
           ALWAYS_APPLY_EMPTY=0
           ALWAYS_KEEP_EXISTING=0
           scm_clear_same_current
+          scm_clear_skip_current
           echo "$(scm_ts) Queued (overwrite): ${f##*/}"
           scm_queue_write "$f" "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT" "overwrite"
           echo "$(scm_ts) Will overwrite differing tags with ${SCM_CAMERA_LABEL} on every later file."
@@ -2046,6 +2169,7 @@ scm_decide_file() {
           ALWAYS_APPLY=0
           ALWAYS_KEEP_EXISTING=0
           scm_clear_same_current
+          scm_clear_skip_current
           echo "$(scm_ts) Queued (apply): ${f##*/}"
           scm_queue_write "$f" "$SCM_WANT_MAKE" "$SCM_WANT_MODEL" "$SCM_WANT_COMMENT" "apply"
           echo "$(scm_ts) Will apply ${SCM_CAMERA_LABEL} to every later empty file; still ask when tags already exist."
@@ -2346,7 +2470,11 @@ ALWAYS_APPLY=0
 ALWAYS_APPLY_EMPTY=0
 ALWAYS_KEEP_EXISTING=0
 ALWAYS_SAME_CURRENT=0
+ALWAYS_SKIP_SAME_CURRENT=0
 SCM_SAME_CURRENT_HIT=0
+SKIP_CUR_MAKES=()
+SKIP_CUR_MODELS=()
+SKIP_CUR_COMMENTS=()
 SAME_CUR_MAKES=()
 SAME_CUR_MODELS=()
 SAME_CUR_COMMENTS=()
