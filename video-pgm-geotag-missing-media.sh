@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261222.155114 - suggest nearby geotagged files from the same directory, and [M] prints their Google Maps links
 # v. 20261116.224800 - no blank line between question/prompt and arrow menu
 # v. 20261116.160000 - multi-choice prompts use shared script_arrow_menu (Up/Down)
 # v. 20261021.103947 - Equivalent / Usage show the live script name, not .deleteme.*.seal.*
@@ -91,6 +92,10 @@
 # v. 20261009.160131 - also read .tcx tracks; a Trackpoint with a time and a position is used like a GPX point
 # v. 20261009.151425 - report which photos and videos have no location, and write one from the nearest GPX point
 
+# 2026.12.22 - v. 0.90 - a file with no track point close enough can use the location of another
+#   file in the same directory that already has a location, when that file is close in time
+#   (10 minutes unless --nearby-gap says otherwise). [p1], [p2], ... choose one. [M] prints
+#   Google Maps links for those nearby files.
 # 2026.10.21 - v. 0.89 - the Equivalent line and --help Usage examples use the live script basename, not .deleteme.*.seal.*
 # 2026.10.21 - v. 0.88 - derive CONF_NAME and the .py helper from SCRIPT_SELF_LIVE_PATH (or strip .deleteme.*.seal.*), not from BASH_SOURCE of the seal copy — otherwise the script looked for .deleteme.…seal….conf and never opened $HOME/conf/video-pgm-geotag-missing-media.conf; conf lookup dirs are unique when HOME and profile_location_dir are the same
 # 2026.10.21 - v. 0.87 - when the place question has no [1]/[2]… entries, print HOME and the directories searched for video-pgm-geotag-missing-media.conf (and whether a conf was found but had no places); skip $HOME/… when HOME is empty so /conf is not probed by mistake
@@ -196,6 +201,11 @@
 # same way as a camera time. A camera clock with no timezone is shifted by the
 # offset you give (Polish summer time is +02:00).
 #
+# A file with no track point can take the location of another photo or video
+# in the same directory that already has a location, when its capture time is
+# within 10 minutes. [p1], [p2], ... choose that file. [M] prints Google Maps
+# links for those nearby files. --nearby-gap changes the time limit.
+#
 # A file with no track point can take a named place from
 # video-pgm-geotag-missing-media.conf. Every copy found is merged, from
 # /etc, $HOME, $HOME/etc, and $HOME/conf. When profile_location_dir is set,
@@ -210,7 +220,7 @@ Usage: ${script_name} [-h|--help] [-v|--version] [--history]
        [-y|--yes] [-n|--dry-run] [--redo] [--verbose] [--colors yes|no]
        [--internet yes|no] [--backup | --no-backup]
        [--here | --recursive]
-       [--tz OFFSET|auto] [--max-gap SECONDS] [--quicktime utc|local]
+       [--tz OFFSET|auto] [--max-gap SECONDS] [--nearby-gap SECONDS] [--quicktime utc|local]
        [--gpx FILE|DIR ...]
        [--smart] [--days-before N] [--days-after N]
        [--year YEAR|RANGE] [--all-years] [--screenshots]
@@ -328,7 +338,14 @@ need geotagging, and how many already have a location, before that read.
 
 For each file with no track point you are asked which name to write. The
 nearest track point is shown when it is too far. w writes that point. m prints
-map links for it without writing it. The question lists every key it accepts. q quits
+map links for it without writing it.
+If other photos or videos in the same directory already have a location and
+their capture time is within 10 minutes, up to five of them are listed,
+closest in time first. [p1], [p2], and the following numbers use the location
+of that file. [M] prints a Google Maps link for each of those nearby files
+and asks again. --nearby-gap changes how close in time they must be. -y does
+not choose a nearby file. A location copied from a nearby file is marked
+MANUAL in GPSProcessingMethod. The question lists every key it accepts. q quits
 at once, without Enter. g asks for a latitude and longitude for that file
 only, and shows the same map links as a track point. The next file can reuse
 that point with r. If OpenStreetMap cannot be reached, the coordinates are
@@ -363,6 +380,8 @@ Options:
   --tz OFFSET|auto     Camera clock minus UTC. Examples: +02:00, -05:30, 0.
                        auto: learn it from files that already have a GPS time.
   --max-gap SECONDS    How close in time a track point must be. Default 30.
+  --nearby-gap SECONDS How close in time another geotagged file in the same
+                       directory must be before it is suggested. Default 600.
   --quicktime utc|local
                        How to read a video CreateDate. Default utc.
   --gpx FILE|DIR       More tracks: .gpx, .tcx, or GPSData*.txt. Repeat for more than one.
@@ -611,7 +630,7 @@ gm_take_place_number() {
 }
 
 gm_read_place_choice() {
-  local prompt="$1" first="" discard
+  local prompt="$1" first="" discard next="" nearby_num=""
   while true; do
   printf '%s' "$prompt"
   while IFS= read -r -t 0.02 -n 1 discard; do :; done
@@ -624,6 +643,37 @@ gm_read_place_choice() {
   fi
   if [[ "$first" =~ [0-9] ]]; then
     gm_take_place_number "$first" "${#PLACE_LABEL[@]}" || continue
+    return 0
+  fi
+  if [[ "$first" == M ]]; then
+    echo
+    printf '  [M] Show Google Maps links for these nearby files\n'
+    REPLY=M
+    return 0
+  fi
+  if [[ "$first" == p || "$first" == P ]]; then
+    nearby_num=""
+    while IFS= read -r -t 0.9 -n 1 next; do
+      if [[ "$next" == $'\n' || "$next" == ' ' || -z "$next" ]]; then
+        break
+      fi
+      if [[ "$next" =~ [0-9] ]]; then
+        nearby_num="${nearby_num}${next}"
+        if (( 10#$nearby_num * 10 > ${GM_NEARBY_CHOICE_COUNT:-0} )); then
+          break
+        fi
+        continue
+      fi
+      break
+    done
+    echo
+    if [[ -z "$nearby_num" ]]; then
+      printf '  [p] That is not a choice.\n'
+      REPLY=""
+      return 0
+    fi
+    printf '  [p%s] Use the location from a nearby file\n' "$nearby_num"
+    REPLY="p${nearby_num}"
     return 0
   fi
   break
@@ -1886,6 +1936,9 @@ gm_equivalent_command() {
   if [[ "$MAX_GAP" != 30 ]]; then
     cmd+=(--max-gap "$MAX_GAP")
   fi
+  if [[ "$NEARBY_GAP" != 600 ]]; then
+    cmd+=(--nearby-gap "$NEARBY_GAP")
+  fi
   if [[ "$QUICKTIME" != utc ]]; then
     cmd+=(--quicktime "$QUICKTIME")
   fi
@@ -2135,6 +2188,13 @@ gm_load_plan() {
   CHOOSE_NEAR_LON=()
   CHOOSE_NEAR_ELE=()
   CHOOSE_NEAR_TRACK=()
+  CHOOSE_NEARBY_START=()
+  CHOOSE_NEARBY_COUNT=()
+  NEARBY_NAME=()
+  NEARBY_WALL=()
+  NEARBY_PHRASE=()
+  NEARBY_LAT=()
+  NEARBY_LON=()
   WRITE_PATH=()
   WRITE_LABEL=()
   WRITE_PLACE=()
@@ -2199,6 +2259,19 @@ gm_load_plan() {
         CHOOSE_NEAR_LON+=("$i")
         CHOOSE_NEAR_ELE+=("$j")
         CHOOSE_NEAR_TRACK+=("$k")
+        CHOOSE_NEARBY_START+=("${#NEARBY_NAME[@]}")
+        CHOOSE_NEARBY_COUNT+=(0)
+        ;;
+      NEARBY)
+        NEARBY_NAME+=("$b")
+        NEARBY_WALL+=("$c")
+        NEARBY_PHRASE+=("$d")
+        NEARBY_LAT+=("$e")
+        NEARBY_LON+=("$f")
+        if (( ${#CHOOSE_NEARBY_COUNT[@]} )); then
+          last=$(( ${#CHOOSE_NEARBY_COUNT[@]} - 1 ))
+          CHOOSE_NEARBY_COUNT[$last]=$(( ${CHOOSE_NEARBY_COUNT[$last]} + 1 ))
+        fi
         ;;
     esac
   done < <(python3 "$PY_HELPER" plan-lines --plan "$1")
@@ -2736,7 +2809,7 @@ gm_print_place_line() {
 }
 
 gm_place_keys() {
-  local has_near="$1" n count
+  local has_near="$1" n count nearby_count="${3:-0}"
   local -a keys=()
   count=${#PLACE_LABEL[@]}
   if (( count == 1 )); then
@@ -2753,6 +2826,14 @@ gm_place_keys() {
   fi
   if [[ "$2" == yes ]]; then
     keys+=(b)
+  fi
+  if (( nearby_count == 1 )); then
+    keys+=(p1)
+  elif (( nearby_count > 1 )); then
+    keys+=("p1-p${nearby_count}")
+  fi
+  if (( nearby_count > 0 )); then
+    keys+=(M)
   fi
   if [[ "$has_near" == yes ]]; then
     keys+=(w m)
@@ -2778,6 +2859,8 @@ gm_show_nearest() {
 gm_choose_places() {
   local i n reply picked canon shown total place_prompt has_near any_other
   local near_lat near_lon near_ele near_phrase near_track near_name
+  local nearby_count nearby_start nearby_idx nearby_num nearby_name nearby_wall
+  local nearby_lat nearby_lon nearby_desc
   if (( GM_STOP_ASKING )); then
     return 0
   fi
@@ -2829,12 +2912,37 @@ gm_choose_places() {
     elif [[ "${CHOOSE_STATUS[$i]:-}" == "no track" ]]; then
       echo "      No track was loaded, so there is no nearest point."
     fi
+    nearby_count="${CHOOSE_NEARBY_COUNT[$i]:-0}"
+    nearby_start="${CHOOSE_NEARBY_START[$i]:-0}"
+    GM_NEARBY_CHOICE_COUNT=$nearby_count
+    if (( nearby_count > 0 )); then
+      echo
+      echo "      Other files in this directory that already have a location:"
+      for (( n = 0; n < nearby_count; n++ )); do
+        nearby_idx=$(( nearby_start + n ))
+        nearby_wall="${NEARBY_WALL[$nearby_idx]}"
+        [[ "$nearby_wall" == "-" ]] && nearby_wall=""
+        printf '  [p%d] %s   %s   %s   %s\n' \
+          "$(( n + 1 ))" \
+          "$(gm_green "${NEARBY_NAME[$nearby_idx]}")" \
+          "$nearby_wall" \
+          "${NEARBY_PHRASE[$nearby_idx]}" \
+          "$(gm_blue "${NEARBY_LAT[$nearby_idx]}, ${NEARBY_LON[$nearby_idx]}")"
+      done
+    fi
     if (( ${#PLACE_LABEL[@]} == 0 )); then
       echo "      No numbered places from the config (see above)."
     fi
     for n in "${!PLACE_LABEL[@]}"; do
       gm_print_place_line "$(( n + 1 ))" "${PLACE_LABEL[$n]}" "$(gm_blue "${PLACE_LAT[$n]}, ${PLACE_LON[$n]}")"
     done
+    if (( nearby_count > 0 )); then
+      for (( n = 0; n < nearby_count; n++ )); do
+        nearby_idx=$(( nearby_start + n ))
+        echo "  [p$(( n + 1 ))] Use the location from ${NEARBY_NAME[$nearby_idx]}"
+      done
+      echo "  [M] Show Google Maps links for these nearby files"
+    fi
     if [[ -n "$GM_LAST_LAT" && -n "$GM_LAST_LON" ]]; then
       echo "  [r] $(gm_reuse_text)"
     fi
@@ -2850,14 +2958,39 @@ gm_choose_places() {
     echo "  [f] Finish. Write only the files already accepted"
     echo "  [q] Quit now, without Enter"
     if (( i > 0 )); then
-      place_prompt="$(gm_place_keys "$has_near" yes)"
+      place_prompt="$(gm_place_keys "$has_near" yes "$nearby_count")"
     else
-      place_prompt="$(gm_place_keys "$has_near" no)"
+      place_prompt="$(gm_place_keys "$has_near" no "$nearby_count")"
     fi
     while true; do
       gm_read_place_choice "Place for $(gm_green "${CHOOSE_SHOW[$i]}")? ${place_prompt}: "
       reply="$REPLY"
+      if [[ -z "$reply" ]]; then
+        continue
+      fi
       if [[ "$reply" == w && "$has_near" != yes ]]; then
+        echo "That is not a choice."
+        continue
+      fi
+      if [[ "$reply" == M ]]; then
+        if (( nearby_count > 0 )); then
+          echo
+          for (( n = 0; n < nearby_count; n++ )); do
+            nearby_idx=$(( nearby_start + n ))
+            printf '  %s\n' "$(gm_green "${NEARBY_NAME[$nearby_idx]}")"
+            printf '  %-22s %s\n' "Google Maps" \
+              "https://www.google.com/maps/search/?api=1&query=${NEARBY_LAT[$nearby_idx]},${NEARBY_LON[$nearby_idx]}"
+          done
+        else
+          echo "There are no nearby files with a location."
+        fi
+        continue
+      fi
+      if [[ "$reply" =~ ^p([0-9]+)$ ]]; then
+        nearby_num=$(( 10#${BASH_REMATCH[1]} ))
+        if (( nearby_num >= 1 && nearby_num <= nearby_count )); then
+          break
+        fi
         echo "That is not a choice."
         continue
       fi
@@ -2870,6 +3003,28 @@ gm_choose_places() {
         echo "There is no nearest track point."
       fi
     done
+    if [[ "$reply" =~ ^p([0-9]+)$ ]]; then
+      nearby_num=$(( 10#${BASH_REMATCH[1]} ))
+      nearby_idx=$(( nearby_start + nearby_num - 1 ))
+      nearby_name="${NEARBY_NAME[$nearby_idx]}"
+      nearby_lat="${NEARBY_LAT[$nearby_idx]}"
+      nearby_lon="${NEARBY_LON[$nearby_idx]}"
+      gm_lookup_place "$nearby_lat" "$nearby_lon" quiet
+      nearby_desc="$GM_PLACE_NAME"
+      if [[ -z "$nearby_desc" ]]; then
+        nearby_desc="$nearby_name"
+      fi
+      echo
+      gm_write_row "Nearby file" "$(gm_green "$nearby_name")"
+      gm_write_row "Location" "$(gm_blue "${nearby_lat}, ${nearby_lon}")"
+      gm_write_row "Gap" "${NEARBY_PHRASE[$nearby_idx]}"
+      gm_map_rows "$nearby_lat" "$nearby_lon"
+      gm_write_row "Description" "$GM_PLACE_NAME"
+      gm_remember_coord "$nearby_lat" "$nearby_lon" "$nearby_desc"
+      gm_write_chosen "$nearby_lat" "$nearby_lon" "$nearby_desc" "$i"
+      i=$(( i + 1 ))
+      continue
+    fi
     if [[ "$reply" == b ]]; then
       if (( i > 0 )); then
         gm_undo_place_answer "$(( i - 1 ))"
@@ -2978,6 +3133,7 @@ SCOPE_SET=0
 TZ_VALUE=""
 TZ_ASSUMED=0
 MAX_GAP=30
+NEARBY_GAP=600
 QUICKTIME=utc
 INPUT_ARGS=()
 GPX_EXTRA=()
@@ -3012,6 +3168,14 @@ CHOOSE_NEAR_LAT=()
 CHOOSE_NEAR_LON=()
 CHOOSE_NEAR_ELE=()
 CHOOSE_NEAR_TRACK=()
+CHOOSE_NEARBY_START=()
+CHOOSE_NEARBY_COUNT=()
+NEARBY_NAME=()
+NEARBY_WALL=()
+NEARBY_PHRASE=()
+NEARBY_LAT=()
+NEARBY_LON=()
+GM_NEARBY_CHOICE_COUNT=0
 USE_NET=-1
 INTERNET_SET=0
 BACKUP=-1
@@ -3186,6 +3350,15 @@ while [[ $# -gt 0 ]]; do
       MAX_GAP="$2"
       shift 2
       ;;
+    --nearby-gap)
+      gm_need_value "$@"
+      if [[ ! "$2" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        echo "ERROR: --nearby-gap must be a number of seconds, not: $2" >&2
+        exit 1
+      fi
+      NEARBY_GAP="$2"
+      shift 2
+      ;;
     --quicktime)
       gm_need_value "$@"
       case "$2" in
@@ -3344,12 +3517,14 @@ else
   echo "  Camera offset: ${TZ_VALUE}"
 fi
 echo "  Close enough: ${MAX_GAP}s"
+echo "  Nearby geotagged files: within ${NEARBY_GAP}s"
 echo
 
 SCAN_ARGS=(
   scan
   --tz "$TZ_VALUE"
   --max-gap "$MAX_GAP"
+  --nearby-gap "$NEARBY_GAP"
   --quicktime "$QUICKTIME"
   --exiftool "$EXIFTOOL_BIN"
   --media-list "$WORK/media"

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# v. 20261222.155114 - suggest other geotagged files in the same directory that are close in time
 # v. 20261013.092056 - a tracks folder from the conf also reads GPSData*.txt
 # v. 20261013.090107 - a GPSData point is the clip start plus the seconds from the log number
 # v. 20261013.084500 - a 70mai file is timed from its name, and its GPS log is the track used
@@ -86,6 +87,9 @@
 # v. 20261009.160131 - also read .tcx tracks; a Trackpoint with a time and a position joins the same search as GPX
 # v. 20261009.151425 - match a photo or video time to the nearest GPX point and write that location with exiftool
 
+# 2026.12.22 - v. 0.87 - for a file with no track point close enough, list up to five files
+#                        in the same directory that already have a location and are within
+#                        --nearby-gap seconds (default 600), closest in time first
 # 2026.10.13 - v. 0.86 - a tracks folder from the conf also reads GPSData*.txt
 # 2026.10.13 - v. 0.85 - a GPSData point is the clip start plus the seconds from the log number
 # 2026.10.13 - v. 0.84 - a 70mai file is timed from its name, and its GPS log is the track used
@@ -1300,10 +1304,14 @@ def match_files(media, infos, points, offset_seconds, max_gap, redo):
             status = "too far"
         place = ""
         height = ""
+        tagged_lat = ""
+        tagged_lon = ""
         if status == "tagged" and pos:
             place = fmt_pos(pos[0], pos[1], None)
             height = fmt_height(pos[2])
             detail = ""
+            tagged_lat = "%.6f" % pos[0]
+            tagged_lon = "%.6f" % pos[1]
         elif status in ("match", "replace") and chosen:
             place = fmt_pos(chosen[1], chosen[2], None)
             height = fmt_height(chosen[3])
@@ -1332,6 +1340,8 @@ def match_files(media, infos, points, offset_seconds, max_gap, redo):
             "kind": kind_of(path),
             "warn": warn,
             "near": None,
+            "tagged_lat": tagged_lat,
+            "tagged_lon": tagged_lon,
         }
         if status == "too far" and point is not None:
             row["near"] = {
@@ -1364,6 +1374,58 @@ def match_files(media, infos, points, offset_seconds, max_gap, redo):
                 row["write"]["alts"] = [alt_record(point, gap_s) for gap_s, point in found]
         rows.append(row)
     return rows
+
+
+def nearby_time_phrase(signed):
+    """How far another file's capture time is from this file."""
+    size = abs(float(signed))
+    if size < 0.5:
+        return "same time"
+    way = "later" if float(signed) > 0 else "earlier"
+    return "%s %s" % (fmt_gap(size), way)
+
+
+def nearby_geotagged_files(rows, nearby_gap, limit=5):
+    """For each unmatched file, geotagged files in the same directory and close in time."""
+    sources = []
+    for row in rows:
+        if row.get("status") != "tagged":
+            continue
+        if row.get("epoch") is None:
+            continue
+        if not row.get("tagged_lat") or not row.get("tagged_lon"):
+            continue
+        sources.append(row)
+
+    result = {}
+    for row in rows:
+        if row.get("status") not in UNMATCHED or row.get("epoch") is None:
+            continue
+        directory = os.path.normcase(os.path.dirname(os.path.abspath(row["path"])))
+        found = []
+        for source in sources:
+            if os.path.normcase(os.path.abspath(source["path"])) == os.path.normcase(os.path.abspath(row["path"])):
+                continue
+            if os.path.normcase(os.path.dirname(os.path.abspath(source["path"]))) != directory:
+                continue
+            signed = source["epoch"] - row["epoch"]
+            if abs(signed) > nearby_gap:
+                continue
+            found.append((abs(signed), os.path.basename(source["path"]).casefold(), signed, source))
+        found.sort(key=lambda item: (item[0], item[1]))
+        nearby = []
+        for _gap, _name, signed, source in found[:limit]:
+            nearby.append({
+                "path": source["path"],
+                "name": os.path.basename(source["path"]),
+                "wall": source.get("wall") or "",
+                "phrase": nearby_time_phrase(signed),
+                "lat": source["tagged_lat"],
+                "lon": source["tagged_lon"],
+            })
+        if nearby:
+            result[row["path"]] = nearby
+    return result
 
 
 def parse_conf(path):
@@ -2157,6 +2219,7 @@ def cmd_scan(argv):
     parser.add_argument("--tz", required=True)
     parser.add_argument("--tz-assumed", action="store_true")
     parser.add_argument("--max-gap", type=float, required=True)
+    parser.add_argument("--nearby-gap", type=float, default=600)
     parser.add_argument("--quicktime", choices=("utc", "local"), required=True)
     parser.add_argument("--exiftool", required=True)
     parser.add_argument("--media-list", required=True)
@@ -2174,6 +2237,9 @@ def cmd_scan(argv):
     take_colors(args)
     if args.max_gap < 0:
         eprint("--max-gap must be zero or more.")
+        return 1
+    if args.nearby_gap < 0:
+        eprint("--nearby-gap must be zero or more.")
         return 1
     conf_paths = read_paths(args.conf_list) if args.conf_list else []
     places, notes, conf_errors, track_roots = merge_confs(conf_paths)
@@ -2263,6 +2329,7 @@ def cmd_scan(argv):
     )
     writes = []
     choose = []
+    nearby_by_path = nearby_geotagged_files(rows, args.nearby_gap)
     for row in rows:
         if "write" in row:
             item = row["write"]
@@ -2283,6 +2350,7 @@ def cmd_scan(argv):
                 "near_lon": near.get("lon") or "",
                 "near_ele": near.get("ele") or "",
                 "near_track": near.get("track") or "",
+                "nearby": nearby_by_path.get(row["path"], []),
             })
     plan = {
         "write_count": len(writes),
@@ -2556,6 +2624,15 @@ def cmd_plan_lines(argv):
             one_line(item.get("near_ele")),
             one_line(item.get("near_track")),
         ))
+        for nearby in item.get("nearby") or []:
+            print("NEARBY\t%s\t%s\t%s\t%s\t%s\t%s" % (
+                one_line(item["path"]),
+                one_line(nearby.get("name")),
+                one_line(nearby.get("wall")),
+                one_line(nearby.get("phrase")),
+                one_line(nearby.get("lat")),
+                one_line(nearby.get("lon")),
+            ))
     return 0
 
 
@@ -2608,6 +2685,34 @@ def cmd_write_place(argv):
 
 
 def selftest():
+    assert nearby_time_phrase(-25) == "25s earlier"
+    assert nearby_time_phrase(205) == "3m 25s later"
+    assert nearby_time_phrase(0) == "same time"
+    nearby_rows = [
+        {"path": "/trip/missing.jpg", "status": "too far", "epoch": 1000, "wall": "2026.12.20 14:12:05"},
+        {"path": "/trip/early.jpg", "status": "tagged", "epoch": 975, "wall": "2026.12.20 14:11:40", "tagged_lat": "49.590789", "tagged_lon": "19.966572"},
+        {"path": "/trip/later.mp4", "status": "tagged", "epoch": 1205, "wall": "2026.12.20 14:15:30", "tagged_lat": "49.591102", "tagged_lon": "19.966810"},
+        {"path": "/trip/far.jpg", "status": "tagged", "epoch": 2000, "wall": "2026.12.20 14:28:45", "tagged_lat": "49.0", "tagged_lon": "19.0"},
+        {"path": "/other/close.jpg", "status": "tagged", "epoch": 1001, "wall": "2026.12.20 14:12:06", "tagged_lat": "48.0", "tagged_lon": "18.0"},
+        {"path": "/trip/notime.jpg", "status": "no time", "epoch": None, "wall": ""},
+    ]
+    nearby_found = nearby_geotagged_files(nearby_rows, 600)
+    assert [item["name"] for item in nearby_found["/trip/missing.jpg"]] == ["early.jpg", "later.mp4"]
+    assert nearby_found["/trip/missing.jpg"][0]["phrase"] == "25s earlier"
+    assert nearby_found["/trip/missing.jpg"][1]["phrase"] == "3m 25s later"
+    assert "/trip/notime.jpg" not in nearby_found
+    assert [item["name"] for item in nearby_geotagged_files(nearby_rows, 30)["/trip/missing.jpg"]] == ["early.jpg"]
+    many = [{"path": "/trip/target.jpg", "status": "no track", "epoch": 0, "wall": ""}]
+    for n in range(7):
+        many.append({
+            "path": "/trip/src%d.jpg" % n,
+            "status": "tagged",
+            "epoch": n + 1,
+            "wall": "",
+            "tagged_lat": "49.5",
+            "tagged_lon": "19.9",
+        })
+    assert len(nearby_geotagged_files(many, 600)["/trip/target.jpg"]) == 5
     assert took_phrase(4) == "Took 4s."
     assert took_phrase(65) == "Took 1m 5s."
     assert took_phrase(0.2) == "Took 0s."
