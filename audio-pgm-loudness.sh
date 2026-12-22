@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261222.162357 - always keep a backup while normalizing; remove a temporary backup after the result is checked and accepted
 # v. 20261220.075619 - empty-audio questions list every answer; f processes files already answered yes
 # v. 20261220.073932 - ask about empty audio tracks file by file, in batches, and reprint that file's scan box
 # v. 20261219.234851 - suggest and remove empty audio tracks after a full silence recheck; box files that have track notes when boxes is installed
@@ -50,6 +51,7 @@
 # v. 20260801.144550 - normalize: map streams individually; skip MP4-unmappable timecode (tmcd) only
 # v. 20260716.163224 - versioning format v. YYYYMMDD.HH24MISS
 
+# 2026.12.22 - v. 0.5.69 - Before normalizing, always move the original aside so it can be restored. If originals are not kept with --save-original, that copy is temporary: name.ext.loudness-temp-backup.PID.ext. It is removed after the normalized result has been measured and accepted. A result that is quieter than the original, or that cannot be measured, is restored from the backup. A failed or interrupted normalization is restored too. If a quieter result cannot be restored, the file is counted as failed. Backups kept with --save-original stay after a successful normalization.
 # 2026.12.20 - v. 0.5.68 - Each empty-audio question lists every answer on its own line. Y rechecks this file and removes audio that is still empty. n leaves the file. a does the same as Y for this file and the rest of the batch. f rechecks and removes files already answered yes in this batch, then asks the current file again. q stops after rechecking files already answered yes. --drop-empty still removes every track that stays empty, without asking. --scan-only only prints the suggestion. A non-interactive run without --drop-empty leaves empty tracks in place.
 # 2026.12.20 - v. 0.5.67 - After the scan, an interactive run asks about empty audio one file at a time, in the same batches as normalization. Each question reprints that file's scan block. Y rechecks that file and removes tracks that are still empty. n leaves the file. a does the same as Y for this file and the rest of the batch. q stops; files already accepted in the batch are still rechecked. --drop-empty still removes every track that stays empty, without asking. --scan-only only prints the suggestion. A non-interactive run without --drop-empty leaves empty tracks in place.
 # 2026.12.19 - v. 0.5.66 - An empty audio track is suggested for removal. The scan prints that suggestion under the file and leaves out the repeated WARNING line. When boxes is installed, a file with track lines or a suggestion is drawn in a box. After the scan, empty tracks are removed only when a full remeasure still finds peak and average at or below -70 dB. A file whose audio is entirely silent keeps the picture and loses the audio. --drop-empty does that without asking. --scan-only only prints the suggestion.
@@ -227,7 +229,12 @@ and other non-audio streams are copied. Audio is re-encoded (AAC for MP4/MKV, et
 Audio tracks with an unspecified channel layout are pinned to the default layout fo
 their channel count; the native aac encoder rejects layouts like "6 channels".
 If the normalized file measures a lower mean than the original, the change is pointless
-and gets reverted from the backup (needs --save-original) and counted as "reverted".
+and gets reverted from the backup and counted as "reverted".
+Before normalizing, the original is always moved aside. With --save-original, it stays
+as name.ext.original-backup.ext. Otherwise it is a temporary backup,
+name.ext.loudness-temp-backup.PID.ext, removed after the result has been measured
+and accepted. A result that cannot be measured is restored from the backup.
+A failed normalization restores the original from the backup.
 MP4: streams are mapped by index; unmappable data (tmcd, MPEG-4 Systems mp4s, othe
 codec-id-0 bin_data) is skipped so the muxer does not fail with tag errors.
 GoPro MP4: pass1 loudnorm v/a; pass2 remuxes MET from source and lets ffmpeg rebuild the
@@ -235,8 +242,10 @@ timecode track; a final moov trak swap restores TCD at #2 and MET at #3.
 After a successful in-place replace, the output file gets the original timestamps
 (mtime/atime) back via touch -r.
 
-Optionally move each original aside before normalizing (delete *.original-backup.<ext> when satisfied):
+Optionally keep each original after normalizing (delete *.original-backup.<ext> when satisfied):
   e.g. clip.mp4 -> clip.mp4.original-backup.mp4   (same directory; double-click still opens it)
+  Without that choice, the original is still kept in a temporary backup while the
+  result is produced and checked, and that temporary backup is removed afterwards.
   If that backup path already exists, interactive mode explains the conflict and
   offers to replace the old backup, keep it and normalize in place, or skip.
 
@@ -258,8 +267,10 @@ Options:
   --force              With -y or non-interactive normalize, also process files
                        whose mean volume is below --mean-skip-db. Interactive
                        per-file prompts still default to [N] for those files.
-  --save-original      Move each original to name.ext.original-backup.ext before
+  --save-original      Keep each original as name.ext.original-backup.ext after
                        normalizing (skip the interactive backup question).
+                       Without this option, a temporary backup is still made
+                       and is removed after the result is checked and accepted.
                        Each file that stays normalized is appended to
                        audio-pgm-loudness-rollback-YYYYMMDD.HHMMSS.sh in the
                        start directory (one script per run, grouped by batch).
@@ -1616,7 +1627,7 @@ loudness_print_run_settings() {
   elif (( LOUDNESS_SAVE_ORIGINAL )); then
     printf '  %-25s%s\n' "--save-original:" "not given (prompted/env; selected: keep originals)"
   else
-    printf '  %-25s%s\n' "--save-original:" "not given (originals are replaced in place)"
+    printf '  %-25s%s\n' "--save-original:" "not given (temporary backup, removed after the result is accepted)"
   fi
 
   if (( LOUDNESS_REPLACE_BACKUP_CLI )); then
@@ -1756,6 +1767,10 @@ loudness_is_original_backup() {
   ext="${base##*.}"
   ext="${ext,,}"
   stem="${base%.*}"
+  if [[ "${stem,,}" == *.loudness-temp-backup.* || "${stem,,}" == *.loudness-temp-backup ]]; then
+    loudness_is_media_path "$1"
+    return
+  fi
   [[ "${stem,,}" == *.original-backup ]] || return 1
   inner="${stem:0:${#stem}-16}"
   [[ "$inner" == *.* ]] || return 1
@@ -2819,8 +2834,11 @@ normalize_revert_quieter_result() {
   local dest="$1" backup="$2"
   echo '    Normalized result is quieter than the original — reverting.'
   if [[ -z "$backup" || ! -f "$backup" ]]; then
-    echo '    WARNING: no backup to revert to (use --save-original); keeping normalized file.' >&2
+    echo '    WARNING: no backup to revert to; keeping normalized file.' >&2
     return 1
+  fi
+  if [[ -f "$dest" ]]; then
+    rm -f -- "$dest"
   fi
   restore_original_from_backup "$backup" "$dest"
 }
@@ -2985,6 +3003,8 @@ loudness_print_run_summary_once() {
     loudness_summary_kv "Normalize mode" "${NORMALIZE_MODE:-none}"
     if (( LOUDNESS_SAVE_ORIGINAL )); then
       loudness_summary_kv "Originals backup" '*.original-backup.<ext> (moved aside)'
+    else
+      loudness_summary_kv "Originals backup" 'temporary backup, removed after the result was accepted'
     fi
     if [[ -n "$LOUDNESS_ROLLBACK_PATH" && -f "$LOUDNESS_ROLLBACK_PATH" ]]; then
       loudness_summary_kv "Rollback script" "${LOUDNESS_ROLLBACK_PATH} (${LOUDNESS_ROLLBACK_COUNT} file(s))"
@@ -3695,11 +3715,8 @@ loudness_disk_avail_bytes() {
 # Estimate peak extra bytes for normalize in one directory (sum/max of queued files there).
 loudness_estimate_normalize_dir_bytes() {
   local save_original="$1" sum="$2" max="$3"
-  if (( save_original )); then
-    printf '%s\n' $(( 2 * sum ))
-  else
-    printf '%s\n' $(( sum + max ))
-  fi
+  # A backup of the original is kept while each file is normalized, including a temporary backup.
+  printf '%s\n' $(( 2 * sum ))
 }
 
 # Print per-directory estimates; prompt when required (+15%) exceeds available. Returns 0 proceed, 1 cancel.
@@ -3742,7 +3759,7 @@ loudness_confirm_normalize_disk_space() {
   if (( LOUDNESS_SAVE_ORIGINAL )); then
     echo '  Estimate: ~2× queued file sizes (original *.original-backup.<ext> + normalized output).'
   else
-    echo '  Estimate: queued file sizes + one temp copy of the largest file per directory during ffmpeg.'
+    echo '  Estimate: ~2× queued file sizes (temporary backup of the original + normalized output).'
   fi
 
   for dir in "${dirs[@]}"; do
@@ -3847,6 +3864,63 @@ backup_original_path() {
   else
     printf '%s' "${dir}/${name}"
   fi
+}
+
+# Temporary backup used while normalizing when the original is not kept afterwards.
+temporary_backup_path() {
+  local file="$1" dir base ext name n=0
+  dir="$(dirname -- "$file")"
+  base="$(basename -- "$file")"
+  if [[ "$base" == *.* ]]; then
+    ext="${base##*.}"
+    name="${base}.loudness-temp-backup.$$.${ext}"
+  else
+    name="${base}.loudness-temp-backup.$$"
+  fi
+  if [[ "$dir" != . ]]; then
+    name="${dir}/${name}"
+  fi
+  while [[ -e "$name" ]]; do
+    n=$(( n + 1 ))
+    if [[ "$base" == *.* ]]; then
+      ext="${base##*.}"
+      name="${base}.loudness-temp-backup.$$.${n}.${ext}"
+    else
+      name="${base}.loudness-temp-backup.$$.${n}"
+    fi
+    if [[ "$dir" != . ]]; then
+      name="${dir}/${name}"
+    fi
+  done
+  printf '%s' "$name"
+}
+
+move_original_to_temporary_backup() {
+  local file="$1"
+  local -n tmp_src_ref=$2
+  local -n tmp_backup_ref=$3
+  local dest
+  dest="$(temporary_backup_path "$file")"
+  if ! mv -- "$file" "$dest"; then
+    echo "    ERROR: could not move ${file} to temporary backup ${dest}" >&2
+    return 1
+  fi
+  echo "    Temporary backup: ${dest}"
+  tmp_backup_ref="$dest"
+  tmp_src_ref="$dest"
+  return 0
+}
+
+remove_temporary_backup() {
+  local backup="$1"
+  [[ -n "$backup" && -f "$backup" ]] || return 0
+  [[ "$backup" == *loudness-temp-backup* ]] || return 0
+  if rm -f -- "$backup"; then
+    echo "    Temporary backup removed: ${backup}"
+    return 0
+  fi
+  echo "    WARNING: could not remove temporary backup: ${backup}" >&2
+  return 1
 }
 
 # Move original to <path/name>.original-backup.<ext> in the same directory.
@@ -4026,6 +4100,11 @@ prepare_normalize_with_backup() {
   _backup="$(backup_original_path "$file")"
   _src="$file"
 
+  if (( ! LOUDNESS_SAVE_ORIGINAL )); then
+    move_original_to_temporary_backup "$file" _src _backup
+    return $?
+  fi
+
   prep_rc=0
   move_original_to_backup "$file" || prep_rc=$?
   case "$prep_rc" in
@@ -4041,8 +4120,9 @@ prepare_normalize_with_backup() {
           return 0
           ;;
         inplace)
-          _src="$file"
-          return 0
+          # Keep the previous backup, and still save the current file in a temporary backup.
+          move_original_to_temporary_backup "$file" _src _backup
+          return $?
           ;;
         skip) return 2 ;;
         quit) return 3 ;;
@@ -5521,27 +5601,33 @@ loudness_drop_empty_tracks_in_file() {
   done
   (( ${#still[@]} > 0 )) || return 0
 
-  if (( LOUDNESS_SAVE_ORIGINAL )); then
-    prepare_normalize_with_backup "$file" src backup || prep_rc=$?
-    case "$prep_rc" in
-      0) ;;
-      2) echo "    SKIP: backup conflict: ${file}"; return 0 ;;
-      3) return 3 ;;
-      *) echo "    FAILED: backup step for ${file}"; return 1 ;;
-    esac
-  fi
+  prepare_normalize_with_backup "$file" src backup || prep_rc=$?
+  case "$prep_rc" in
+    0) ;;
+    2) echo "    SKIP: backup conflict: ${file}"; return 0 ;;
+    3) return 3 ;;
+    *) echo "    FAILED: backup step for ${file}"; return 1 ;;
+  esac
+  loudness_begin_file_normalize "$file" "$backup" "$src"
 
   if loudness_write_without_audio_ords "$src" "$file" "${still[@]}"; then
     echo "    Removed empty audio from ${file}"
-    if (( LOUDNESS_SAVE_ORIGINAL )); then
+    if [[ "$backup" == *loudness-temp-backup* ]]; then
+      remove_temporary_backup "$backup"
+    elif (( LOUDNESS_SAVE_ORIGINAL )); then
       loudness_rollback_note_success "$file" "$backup"
     fi
+    loudness_end_file_normalize
     return 0
   fi
   echo "    FAILED: could not remove empty audio from ${file}"
-  if [[ -n "$backup" && -f "$backup" && ! -f "$file" ]]; then
+  if [[ -n "$backup" && -f "$backup" ]]; then
+    if [[ -f "$file" ]]; then
+      rm -f -- "$file"
+    fi
     restore_original_from_backup "$backup" "$file" || true
   fi
+  loudness_end_file_normalize
   return 1
 }
 
@@ -5941,7 +6027,8 @@ prompt_youtube_include_perfect() {
 
 prompt_save_original_aside() {
   echo "Backup pattern: <filename>.<ext>.original-backup.<ext> (original is moved, not copied)."
-  loudness_read_yn_key 'Move originals aside before normalizing? [Y/n/q]: ' Y
+  echo "A temporary backup is always made while a file is normalized."
+  loudness_read_yn_key 'Keep the originals as *.original-backup.<ext> after normalizing? [Y/n/q]: ' Y
   case "${REPLY^^}" in
     Q) loudness_quit_now ;;
     N) LOUDNESS_SAVE_ORIGINAL=0 ;;
@@ -5952,7 +6039,7 @@ prompt_save_original_aside() {
     loudness_print_selected 'yes (*.original-backup.<ext>)'
     cli_equiv_note 'CLI: --save-original'
   else
-    loudness_print_selected 'no (do not move originals aside)'
+    loudness_print_selected 'no (temporary backup is removed after the result is accepted)'
   fi
 }
 
@@ -6265,7 +6352,7 @@ normalize_one_selected_file() {
   local i="$1" filter="$2"
   local file="${NORMALIZE_FILES[$i]}"
   local before_max before_mean after_max after_mean measure_line measure_rc
-  local backup src dest prep_rc audio_n norm_start norm_elapsed reverted=0
+  local backup src dest prep_rc audio_n norm_start norm_elapsed reverted=0 revert_failed=0 checked=0
 
   before_max=""
   before_mean=""
@@ -6277,25 +6364,23 @@ normalize_one_selected_file() {
   backup=""
   src="$file"
   dest="$file"
-  if (( LOUDNESS_SAVE_ORIGINAL )); then
-    prep_rc=0
-    prepare_normalize_with_backup "$file" src backup || prep_rc=$?
-    case "$prep_rc" in
-      0) ;;
-      2) return 2 ;;
-      3) return 3 ;;
-      *)
-        echo "    FAILED: backup step for ${file} (see messages above)."
-        loudness_stats_record_norm_result 1
-        return 1
-        ;;
-    esac
-  fi
+  prep_rc=0
+  prepare_normalize_with_backup "$file" src backup || prep_rc=$?
+  case "$prep_rc" in
+    0) ;;
+    2) return 2 ;;
+    3) return 3 ;;
+    *)
+      echo "    FAILED: backup step for ${file} (see messages above)."
+      loudness_stats_record_norm_result 1
+      return 1
+      ;;
+  esac
   loudness_begin_file_normalize "$dest" "$backup" "$src"
   norm_start=$SECONDS
   print_normalize_file_start "$file"
   if normalize_file_inplace "$src" "$dest" "$filter"; then
-    loudness_end_file_normalize
+    # Keep the backup registered for restoration until the result is checked and accepted.
     norm_elapsed=$(( SECONDS - norm_start ))
     printf '%bOK%b (%s)\n' "$GREEN" "$RESET" "$(loudness_format_elapsed "$norm_elapsed")"
     if (( audio_n > 1 )); then
@@ -6312,20 +6397,49 @@ normalize_one_selected_file() {
     if (( measure_rc == 0 )); then
       read -r after_max after_mean <<<"$measure_line"
       print_normalize_before_after "$before_max" "$before_mean" "$after_max" "$after_mean"
+      checked=1
       if normalize_result_got_quieter "$backup" "$before_mean" "$after_mean"; then
-        normalize_revert_quieter_result "$dest" "$backup" && reverted=1
+        if normalize_revert_quieter_result "$dest" "$backup"; then
+          reverted=1
+        else
+          revert_failed=1
+        fi
       fi
     else
       echo '    After: could not measure loudness'
+      echo '    The result was not checked — restoring the original.'
+      if [[ -n "$backup" && -f "$backup" ]]; then
+        [[ -f "$dest" ]] && rm -f -- "$dest"
+        if restore_original_from_backup "$backup" "$dest"; then
+          reverted=1
+        else
+          revert_failed=1
+        fi
+      else
+        revert_failed=1
+      fi
     fi
     norm_elapsed=$(( SECONDS - norm_start ))
     loudness_add_norm_proc_sec "$norm_elapsed"
+    if (( revert_failed )); then
+      loudness_stats_record_norm_result 1
+      echo '    FAILED: the original could not be restored from the backup.' >&2
+      loudness_end_file_normalize
+      echo
+      return 1
+    fi
     if (( reverted )); then
       loudness_stats_record_norm_result revert
     else
+      if (( checked )) && [[ "$backup" == *loudness-temp-backup* ]]; then
+        remove_temporary_backup "$backup"
+      fi
       loudness_stats_record_norm_result 0
-      loudness_rollback_note_success "$dest" "$backup"
+      if (( LOUDNESS_SAVE_ORIGINAL )) && [[ "$backup" != *loudness-temp-backup* ]]; then
+        loudness_rollback_note_success "$dest" "$backup"
+      fi
     fi
+    loudness_end_file_normalize
     echo
     return 0
   fi
@@ -6333,7 +6447,10 @@ normalize_one_selected_file() {
   loudness_add_norm_proc_sec "$norm_elapsed"
   loudness_stats_record_norm_result 1
   echo "FAILED ($(loudness_format_elapsed "$norm_elapsed") — see ffmpeg errors above)"
-  if [[ -n "$backup" && -f "$backup" && ! -f "$dest" ]]; then
+  if [[ -n "$backup" && -f "$backup" ]]; then
+    if [[ -f "$dest" ]]; then
+      rm -f -- "$dest"
+    fi
     restore_original_from_backup "$backup" "$dest" || true
   fi
   loudness_end_file_normalize
@@ -6550,7 +6667,10 @@ normalize_candidate_files() {
   echo "All audio tracks are loudnorm-filtered; video, subtitles, and other streams are copied."
   echo "GoPro MP4: pass1 loudnorm; pass2 MET; moov trak swap restores TCD/MET order."
   if (( LOUDNESS_SAVE_ORIGINAL )); then
-    echo "Originals are moved to *.original-backup.<ext> before each file is normalized."
+    echo "Originals are moved to *.original-backup.<ext> before each file is normalized, and kept afterwards."
+  else
+    echo "Each original is moved to a temporary backup before it is normalized."
+    echo "The temporary backup is removed after the result has been checked and accepted."
   fi
   echo "Timestamps on the normalized file are preserved."
 
