@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# v. 20261222.195630 - check for rar instead of the misspelled command ra; offer to install missing rename or rar when run as root
 # v. 20261116.224800 - no blank line between question/prompt and arrow menu
 # v. 20261116.160000 - proceed and episode zero-pad menus use script_arrow_menu
 # v. 20261116.143700 - ask Use colors?; green prompts; highlight (default)
@@ -32,6 +33,11 @@
 # v. 20260810.160147 - pre-scan volumedetect table; before/after dB; end-of-run summary
 # v. 20260810.152506 - rename to audio-pgm-speed-loudness.sh (drop CURRENT-DIRECTORY suffix)
 # v. 20260810.152137 - add English rewrite: cwd atempo+speechnorm, fix find grouping, safe file loop
+# 2026.12.22 - v. 0.12 - The startup check looked for a command named ra, so the script stopped with
+#   "ERROR: 'ra' not found on PATH (required)." The command used to pack org/ is rar.
+#   The check now looks for rar. If rename or rar is missing and the script runs as root
+#   in an interactive session, it asks whether to install that package with apt-get.
+#   If the user is not root, it prints the apt install command.
 # 2026.11.16 - v. 0.11 - [y/N/q] proceed and episode zero-pad prompts use shared script_arrow_menu.
 # 2026.11.16 - v. 0.10 - Ask Use colors? at startup (default Yes); green prompts; highlight "(default)"
 #   (shared _script_header helpers).
@@ -257,7 +263,15 @@ die() {
 
 require_cmd() {
   local name="$1"
-  command -v "$name" >/dev/null 2>&1 || die "'$name' not found on PATH (required)."
+  local package="${2:-$1}"
+  if command -v "$name" >/dev/null 2>&1; then
+    return 0
+  fi
+  if declare -F check_if_installed >/dev/null 2>&1; then
+    check_if_installed "$name" "$package" REQUIRED
+    return 0
+  fi
+  die "'$name' not found on PATH (required). Install it with: apt install ${package}"
 }
 
 # ---------------------------------------------------------------------------
@@ -1216,8 +1230,8 @@ zero_pad_single_digit_indices() {
 echo "---- Script start $0 ($(date '+%Y.%m.%d %H:%M:%S'))"
 
 FFMPEG_BIN="$(resolve_ffmpeg_bin)" || die "ffmpeg not found (set FFMPEG_BIN or install ffmpeg)."
-require_cmd rename
-require_cmd ra
+require_cmd rename rename
+require_cmd rar rar
 
 FFMPEG_RESOLVED="$(readlink -f "${FFMPEG_BIN}" 2>/dev/null || printf '%s' "${FFMPEG_BIN}")"
 FFMPEG_VERSION="$("${FFMPEG_BIN}" -hide_banner -version 2>/dev/null | head -n1 || true)"
