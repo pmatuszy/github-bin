@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261222.155300 - camera profile menu: Samsung models are in "Samsung (submenu)"
 # v. 20261220.101906 - [c] on the camera profile question also skips later files with the same Current
 # v. 20261220.101524 - [c] skips this file and later files with the same Current until the end of the run
 # v. 20261219.231000 - [s] remembers every Current Make/Model/Comment answered for the rest of the run
@@ -1306,23 +1307,61 @@ scm_set_profile_from_id() {
   return 1
 }
 
-# Map a menu reply to a profile id. Menu keys are 01..N, then custom; q quits.
-# Profile ids such as panasonic-hc-x1600 still work.
+scm_profile_is_samsung() {
+  [[ "${1:-}" == samsung-* ]]
+}
+
+# Main-menu entries in display order. Samsung profiles collapse into one submenu entry.
+# Each item is "id|label"; the submenu id is samsung-submenu.
+scm_main_menu_entries() {
+  local row pid label samsung_added=0
+  SCM_MAIN_MENU_ENTRIES=()
+  for row in "${SCM_PROFILE_ROWS[@]}"; do
+    pid="${row%%|*}"
+    label="${row#*|}"
+    label="${label%%|*}"
+    if scm_profile_is_samsung "$pid"; then
+      if (( ! samsung_added )); then
+        label="Samsung (submenu)"
+        if scm_profile_is_samsung "${SCM_GUESS_ID:-}"; then
+          label="Samsung (submenu) — $(scm_guess_label "$SCM_GUESS_ID")"
+        fi
+        SCM_MAIN_MENU_ENTRIES+=("samsung-submenu|${label}")
+        samsung_added=1
+      fi
+      continue
+    fi
+    SCM_MAIN_MENU_ENTRIES+=("${pid}|${label}")
+  done
+  SCM_MAIN_MENU_ENTRIES+=("custom|Custom Make / Model")
+}
+
+scm_samsung_menu_entries() {
+  local row pid label
+  SCM_SAMSUNG_MENU_ENTRIES=()
+  for row in "${SCM_PROFILE_ROWS[@]}"; do
+    pid="${row%%|*}"
+    scm_profile_is_samsung "$pid" || continue
+    label="${row#*|}"
+    label="${label%%|*}"
+    SCM_SAMSUNG_MENU_ENTRIES+=("${pid}|${label}")
+  done
+}
+
+# Map a main-menu reply to a profile id, or samsung-submenu.
+# Menu keys follow the displayed main menu. Profile ids such as panasonic-hc-x1600 still work.
 scm_profile_id_from_choice() {
-  local choice="$1" row pid n
+  local choice="$1" row pid n entry
   case "$choice" in
     c|custom) printf '%s\n' custom; return 0 ;;
     q) printf '%s\n' q; return 0 ;;
   esac
   if [[ "$choice" =~ ^[0-9]+$ ]]; then
     n=$((10#$choice))
-    if (( n >= 1 && n <= ${#SCM_PROFILE_ROWS[@]} )); then
-      row="${SCM_PROFILE_ROWS[n-1]}"
-      printf '%s\n' "${row%%|*}"
-      return 0
-    fi
-    if (( n == ${#SCM_PROFILE_ROWS[@]} + 1 )); then
-      printf '%s\n' custom
+    scm_main_menu_entries
+    if (( n >= 1 && n <= ${#SCM_MAIN_MENU_ENTRIES[@]} )); then
+      entry="${SCM_MAIN_MENU_ENTRIES[n-1]}"
+      printf '%s\n' "${entry%%|*}"
       return 0
     fi
     return 1
@@ -1339,16 +1378,55 @@ scm_profile_id_from_choice() {
   return 1
 }
 
+scm_samsung_id_from_choice() {
+  local choice="$1" n entry row pid
+  if [[ "$choice" =~ ^[0-9]+$ ]]; then
+    n=$((10#$choice))
+    scm_samsung_menu_entries
+    if (( n >= 1 && n <= ${#SCM_SAMSUNG_MENU_ENTRIES[@]} )); then
+      entry="${SCM_SAMSUNG_MENU_ENTRIES[n-1]}"
+      printf '%s\n' "${entry%%|*}"
+      return 0
+    fi
+    return 1
+  fi
+  choice="$(scm_normalize_camera_id "$choice")"
+  scm_profile_is_samsung "$choice" || return 1
+  for row in "${SCM_PROFILE_ROWS[@]}"; do
+    pid="${row%%|*}"
+    if [[ "$pid" == "$choice" ]]; then
+      printf '%s\n' "$pid"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Two-digit menu key for profile row index (1-based). Custom is the next number.
 scm_profile_menu_key() {
   printf '%02d' "$1"
 }
 
 scm_profile_menu_key_for_id() {
-  local want="$1" n=0 row
-  for row in "${SCM_PROFILE_ROWS[@]}"; do
+  local want="$1" n=0 entry
+  scm_profile_is_samsung "$want" && want="samsung-submenu"
+  scm_main_menu_entries
+  for entry in "${SCM_MAIN_MENU_ENTRIES[@]}"; do
     n=$((n + 1))
-    if [[ "${row%%|*}" == "$want" ]]; then
+    if [[ "${entry%%|*}" == "$want" ]]; then
+      scm_profile_menu_key "$n"
+      return 0
+    fi
+  done
+  return 1
+}
+
+scm_samsung_menu_key_for_id() {
+  local want="$1" n=0 entry
+  scm_samsung_menu_entries
+  for entry in "${SCM_SAMSUNG_MENU_ENTRIES[@]}"; do
+    n=$((n + 1))
+    if [[ "${entry%%|*}" == "$want" ]]; then
       scm_profile_menu_key "$n"
       return 0
     fi
@@ -1625,11 +1703,88 @@ scm_print_guess_table() {
   fi
 }
 
+# Samsung submenu. Return 0 when a Samsung profile is chosen, 1 to go back, 2 to quit.
+scm_ask_samsung_submenu() {
+  local choice entry label def="" n reply_shown
+  local -a menu_items=()
+
+  if scm_profile_is_samsung "${SCM_GUESS_ID:-}"; then
+    def="$(scm_samsung_menu_key_for_id "$SCM_GUESS_ID" || true)"
+  fi
+
+  while true; do
+    echo
+    if declare -F script_print_question >/dev/null 2>&1; then
+      script_print_question "Samsung camera profile:"
+    else
+      echo "Samsung camera profile:"
+    fi
+    echo
+
+    menu_items=()
+    scm_samsung_menu_entries
+    n=0
+    for entry in "${SCM_SAMSUNG_MENU_ENTRIES[@]}"; do
+      n=$((n + 1))
+      label="${entry#*|}"
+      menu_items+=("$(scm_profile_menu_key "$n")|${label}")
+    done
+    menu_items+=("0|Back to camera profiles" "q|Quit")
+
+    if declare -F script_arrow_menu >/dev/null 2>&1; then
+      scm_arrow_menu "$def" "${menu_items[@]}"
+    else
+      local item mk mlabel
+      for item in "${menu_items[@]}"; do
+        mk="${item%%|*}"
+        mlabel="${item#*|}"
+        echo "  [${mk}] ${mlabel}"
+      done
+      echo
+      if [[ -n "$def" ]]; then
+        printf '%s Samsung profile [%s]: ' "$(scm_ts)" "$def"
+      else
+        printf '%s Samsung number: ' "$(scm_ts)"
+      fi
+      scm_prompt_wait_begin
+      read -r REPLY || REPLY=""
+      scm_prompt_wait_end
+      if [[ -z "${REPLY:-}" && -n "$def" ]]; then
+        REPLY="$def"
+      fi
+    fi
+
+    if [[ -z "${REPLY:-}" ]]; then
+      echo "$(scm_ts) Choose a Samsung profile number, 0 to go back, or q."
+      continue
+    fi
+    reply_shown="$REPLY"
+    choice="$(scm_choice "$REPLY")"
+    case "$choice" in
+      0)
+        scm_print_selected "0 = Back to camera profiles"
+        return 1
+        ;;
+      q)
+        scm_print_selected "q = Quit"
+        return 2
+        ;;
+    esac
+    if ! choice="$(scm_samsung_id_from_choice "$choice")"; then
+      echo "$(scm_ts) Unknown choice: ${REPLY}. Use a number from the list, 0, or q."
+      continue
+    fi
+    scm_set_profile_from_id "$choice" || continue
+    scm_print_selected "${reply_shown} = ${SCM_CAMERA_LABEL}"
+    return 0
+  done
+}
+
 # Choose the profile for this file. Return 0 chosen, 2 quit, 3 begin apply, 4 skip.
 # auto=1 uses the guess / same-guess / --camera without asking.
 scm_resolve_profile_for_file() {
   local f="$1" auto="${2:-0}"
-  local choice row label def="" n keys
+  local choice row label def="" n keys entry sub_rc
   local -a menu_items=()
 
   if (( SCM_FORCE_CAMERA )); then
@@ -1682,13 +1837,12 @@ scm_resolve_profile_for_file() {
   while true; do
     menu_items=()
     n=0
-    for row in "${SCM_PROFILE_ROWS[@]}"; do
+    scm_main_menu_entries
+    for entry in "${SCM_MAIN_MENU_ENTRIES[@]}"; do
       n=$((n + 1))
-      label="${row#*|}"
-      label="${label%%|*}"
+      label="${entry#*|}"
       menu_items+=("$(scm_profile_menu_key "$n")|${label}")
     done
-    menu_items+=("$(scm_profile_menu_key $((n + 1)))|Custom Make / Model")
     if [[ -n "${SCM_GUESS_ID}" ]]; then
       menu_items+=("s|Same guess: use this profile for later files with the same guess")
     fi
@@ -1793,6 +1947,25 @@ scm_resolve_profile_for_file() {
       continue
     fi
     case "$choice" in
+      samsung-submenu)
+        scm_print_selected "${REPLY} = Samsung (submenu)"
+        sub_rc=0
+        scm_ask_samsung_submenu || sub_rc=$?
+        if (( sub_rc == 0 )); then
+          return 0
+        fi
+        if (( sub_rc == 2 )); then
+          return 2
+        fi
+        echo
+        if declare -F script_print_question >/dev/null 2>&1; then
+          script_print_question "Camera profile for this file (question ${SCM_Q_BATCH_POS}/${SCM_Q_BATCH_TOTAL}):"
+        else
+          echo "Camera profile for this file (question ${SCM_Q_BATCH_POS}/${SCM_Q_BATCH_TOTAL}):"
+        fi
+        echo
+        continue
+        ;;
       custom)
         scm_print_selected "custom = Custom Make / Model"
         scm_ask_custom_make_model || continue
