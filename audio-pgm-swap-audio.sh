@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261222.192600 - per-file audio question defaults to Skip this file (do nothing)
 # v. 20261116.224800 - no blank line between question/prompt and arrow menu
 # v. 20261116.160000 - multi-choice prompts use shared script_arrow_menu (Up/Down)
 # v. 20261116.143700 - highlight (default) via shared script_echo_option; sync SCRIPT_USE_COLORS
@@ -2635,17 +2636,17 @@ sa_process_one_work() {
     fi
     sa_colors
     if (( DEFAULT_SET )) && sa_slots_are_identity "$order" "$n"; then
-      sa_arrow_menu y \
-        "y|Yes, leave the track order (default)" \
+      sa_arrow_menu s \
+        "y|Yes, leave the track order" \
         "o|Type a new audio order" \
-        "s|Skip this file" \
+        "s|Skip this file (default)" \
         "a|Yes, and the same order for every remaining file" \
         "q|Quit"
     else
-      sa_arrow_menu y \
-        "y|Yes, order ${order} (default)" \
+      sa_arrow_menu s \
+        "y|Yes, order ${order}" \
         "o|Type a new audio order" \
-        "s|Skip this file" \
+        "s|Skip this file (default)" \
         "a|Yes, and the same order for every remaining file" \
         "q|Quit"
     fi
