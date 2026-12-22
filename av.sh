@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# v. 20261222.161833 - print the current directory in a box above the AV menu
 # v. 20261219.214303 - if a menu script is not executable, say so and suggest chmod +x
 # v. 20261219.200742 - after a launched script finishes, return to the same AV menu row
 #   (menu redraw speed lives in _script_header.sh)
@@ -14,6 +15,8 @@
 # v. 20261115.184000 - two-column menu (Audio/Video | rest); no default selection
 # v. 20261115.183600 - AV menu: list audio/media/video scripts; single-key pick, no Enter
 #
+# 2026.12.22 - v. 0.6.3 - Print the current directory in a boxes frame above the AV menu,
+#   each time the menu is shown. Without boxes, print the same line without a frame.
 # 2026.12.19 - v. 0.6.2 - If a chosen script is not executable, stay in the menu and
 #   print the chmod +x command instead of only the shell Permission denied line.
 # 2026.12.19 - v. 0.6.1 - After a launched script finishes, reopen the menu on the same
@@ -37,6 +40,7 @@
 # av.sh
 #
 # Short launcher: show audio / media / video tools beside this script and run one.
+# Above the menu, print the current directory in a box.
 # TTY + shared arrow menu: Up/Down + Enter (tags a1/v2/…); [?] shows --help for
 # the highlighted row and returns there. After a launched script finishes, the
 # menu returns to that same row. Otherwise typed two-char keys, no Enter.
@@ -46,7 +50,20 @@
 set -o nounset
 set -o pipefail
 
-SCRIPT_VERSION="0.6.2"
+SCRIPT_VERSION="0.6.3"
+
+# Print the directory av.sh was started in, above the menu.
+av_print_current_directory() {
+  local line
+  line="Current directory: $(pwd)"
+  if type -fP boxes >/dev/null 2>&1; then
+    if printf '%s\n' "$line" | boxes -d ada-box; then
+      printf '\n'
+      return 0
+    fi
+  fi
+  printf '%s\n\n' "$line"
+}
 
 # av.sh only loads the arrow-menu helpers (not the full header), so install a local
 # safety net for Ctrl-C leaving stty -echo / hidden cursor behind.
@@ -512,6 +529,10 @@ Usage: $(basename "$0") [-h|--help] [-v|--version] [--] [ARGS...]
 
 List audio / media / video scripts next to this file and run one.
 
+Above the menu, the current directory is printed in a box. If boxes is not
+installed, that line is printed without a frame. The directory is printed
+again each time the menu is shown.
+
 On a TTY with the shared arrow menu (_script_header.sh):
   Up/Down + Enter to run; tags a1/v2/t4/…; [?] --help for the highlighted row;
   [q] Quit. After --help, any key returns to the same row.
@@ -594,6 +615,7 @@ main() {
     if (( use_arrows )); then
       av_register_all audio_scripts video_scripts media_scripts tool_scripts
     else
+      av_print_current_directory
       printf '=== AV menu ============================================================\n'
       av_print_described_list audio_scripts video_scripts media_scripts tool_scripts
       printf '\n  [q] quit   [?] then a tag for --help   (type a1 / v3 / va / m1 / t2 / q)\n'
@@ -605,6 +627,7 @@ main() {
 
   while true; do
     if (( use_arrows )); then
+      av_print_current_directory
       printf 'AV menu — Up/Down move · Enter run · ? help · [q] Quit\n'
       if ! av_arrow_choice "$av_menu_start"; then
         printf 'Arrow menu failed — falling back to typed keys.\n' >&2
