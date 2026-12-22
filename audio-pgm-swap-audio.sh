@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261222.192700 - collect file information first, then ask the per-file questions together, then write
 # v. 20261222.192600 - per-file audio question defaults to Skip this file (do nothing)
 # v. 20261116.224800 - no blank line between question/prompt and arrow menu
 # v. 20261116.160000 - multi-choice prompts use shared script_arrow_menu (Up/Down)
@@ -226,6 +227,100 @@ FILE_BACKUP=()
 DONE_LIST=()
 SKIPPED_LIST=()
 FAILED_LIST=()
+
+# Interactive runs collect file information first, ask every per-file question,
+# and only then write. SA_PHASE is "" (normal), decide, or apply.
+SA_PHASE=""
+declare -A SA_CACHE=()
+FILE_DECISION=()   # write | skip
+FILE_DECIDED_ORDER=()
+FILE_DECISION_WHY=()
+SA_APPLY_SHOWN=0
+
+sa_pack_values() {
+  local v out=""
+  for v in "$@"; do
+    v="${v//$'\x1f'/ }"
+    out+="${v}"$'\x1f'
+  done
+  printf '%sX' "$out"
+}
+
+sa_unpack_values() {
+  local dest="$1" packed="$2"
+  local -n _sa_dest="$dest"
+  local -a parts=()
+  _sa_dest=()
+  IFS=$'\x1f' read -r -a parts <<< "$packed"
+  if (( ${#parts[@]} > 0 )); then
+    unset 'parts[${#parts[@]}-1]'
+  fi
+  _sa_dest=("${parts[@]+"${parts[@]}"}")
+}
+
+sa_cache_file_info() {
+  local i="$1"
+  SA_CACHE["$i:ST_IDX"]="$(sa_pack_values "${ST_IDX[@]+"${ST_IDX[@]}"}")"
+  SA_CACHE["$i:ST_TYPE"]="$(sa_pack_values "${ST_TYPE[@]+"${ST_TYPE[@]}"}")"
+  SA_CACHE["$i:ST_CODEC"]="$(sa_pack_values "${ST_CODEC[@]+"${ST_CODEC[@]}"}")"
+  SA_CACHE["$i:ST_TAG"]="$(sa_pack_values "${ST_TAG[@]+"${ST_TAG[@]}"}")"
+  SA_CACHE["$i:ST_LANG"]="$(sa_pack_values "${ST_LANG[@]+"${ST_LANG[@]}"}")"
+  SA_CACHE["$i:ST_TITLE"]="$(sa_pack_values "${ST_TITLE[@]+"${ST_TITLE[@]}"}")"
+  SA_CACHE["$i:ST_HANDLER"]="$(sa_pack_values "${ST_HANDLER[@]+"${ST_HANDLER[@]}"}")"
+  SA_CACHE["$i:ST_CH"]="$(sa_pack_values "${ST_CH[@]+"${ST_CH[@]}"}")"
+  SA_CACHE["$i:ST_RATE"]="$(sa_pack_values "${ST_RATE[@]+"${ST_RATE[@]}"}")"
+  SA_CACHE["$i:ST_WH"]="$(sa_pack_values "${ST_WH[@]+"${ST_WH[@]}"}")"
+  SA_CACHE["$i:ST_DEF"]="$(sa_pack_values "${ST_DEF[@]+"${ST_DEF[@]}"}")"
+  SA_CACHE["$i:ST_FPS"]="$(sa_pack_values "${ST_FPS[@]+"${ST_FPS[@]}"}")"
+  SA_CACHE["$i:ST_BR"]="$(sa_pack_values "${ST_BR[@]+"${ST_BR[@]}"}")"
+  SA_CACHE["$i:AUDIO_ST"]="$(sa_pack_values "${AUDIO_ST[@]+"${AUDIO_ST[@]}"}")"
+  SA_CACHE["$i:SUBTITLE_ST"]="$(sa_pack_values "${SUBTITLE_ST[@]+"${SUBTITLE_ST[@]}"}")"
+  SA_CACHE["$i:INFO"]="$(sa_pack_values "$INFO_FILE" "$INFO_SIZE" "$INFO_DUR" "$INFO_THRU" "$INFO_CREATED" "$INFO_MTIME" "$INFO_GPS" "$INFO_CHAPTERS" "$INFO_GOPRO" "$INFO_AUDIO")"
+}
+
+sa_restore_file_info() {
+  local i="$1"
+  local -a info=()
+  sa_unpack_values ST_IDX "${SA_CACHE[$i:ST_IDX]}"
+  sa_unpack_values ST_TYPE "${SA_CACHE[$i:ST_TYPE]}"
+  sa_unpack_values ST_CODEC "${SA_CACHE[$i:ST_CODEC]}"
+  sa_unpack_values ST_TAG "${SA_CACHE[$i:ST_TAG]}"
+  sa_unpack_values ST_LANG "${SA_CACHE[$i:ST_LANG]}"
+  sa_unpack_values ST_TITLE "${SA_CACHE[$i:ST_TITLE]}"
+  sa_unpack_values ST_HANDLER "${SA_CACHE[$i:ST_HANDLER]}"
+  sa_unpack_values ST_CH "${SA_CACHE[$i:ST_CH]}"
+  sa_unpack_values ST_RATE "${SA_CACHE[$i:ST_RATE]}"
+  sa_unpack_values ST_WH "${SA_CACHE[$i:ST_WH]}"
+  sa_unpack_values ST_DEF "${SA_CACHE[$i:ST_DEF]}"
+  sa_unpack_values ST_FPS "${SA_CACHE[$i:ST_FPS]}"
+  sa_unpack_values ST_BR "${SA_CACHE[$i:ST_BR]}"
+  sa_unpack_values AUDIO_ST "${SA_CACHE[$i:AUDIO_ST]}"
+  sa_unpack_values SUBTITLE_ST "${SA_CACHE[$i:SUBTITLE_ST]}"
+  sa_unpack_values info "${SA_CACHE[$i:INFO]}"
+  INFO_FILE="${info[0]:-}"
+  INFO_SIZE="${info[1]:-}"
+  INFO_DUR="${info[2]:-}"
+  INFO_THRU="${info[3]:-}"
+  INFO_CREATED="${info[4]:-}"
+  INFO_MTIME="${info[5]:-}"
+  INFO_GPS="${info[6]:-}"
+  INFO_CHAPTERS="${info[7]:-}"
+  INFO_GOPRO="${info[8]:-}"
+  INFO_AUDIO="${info[9]:-}"
+}
+
+sa_collect_question_info() {
+  local i total
+  total=${#FILES[@]}
+  echo
+  echo "$(sa_ts) Collecting information for the file questions"
+  for i in "${!FILES[@]}"; do
+    [[ "${FILE_STATE[$i]}" == swap ]] || continue
+    echo "$(sa_ts) Collecting file info ($((i + 1))/${total}) ${FILES[$i]##*/}"
+    sa_load_info "${FILES[$i]}"
+    sa_cache_file_info "$i"
+  done
+}
 OLD_KEPT=()
 OLD_DELETED=()
 
@@ -2589,13 +2684,28 @@ sa_process_one_work() {
   n="${FILE_AUDIO_N[$i]}"
   why="${FILE_WHY[$i]}"
   if [[ "${FILE_STATE[$i]}" != swap ]]; then
-    SKIPPED_LIST+=("${src} (${why})")
+    if [[ "$SA_PHASE" != decide ]]; then
+      SKIPPED_LIST+=("${src} (${why})")
+    fi
     return 0
   fi
-  sa_load_info "$src"
+  if [[ "$SA_PHASE" == apply && "${FILE_DECISION[$i]:-}" == skip ]]; then
+    SKIPPED_LIST+=("${src} (${FILE_DECISION_WHY[$i]:-skipped})")
+    return 0
+  fi
+  if [[ "$SA_PHASE" == decide && -n "${SA_CACHE[$i:INFO]:-}" ]]; then
+    sa_restore_file_info "$i"
+  else
+    sa_load_info "$src"
+  fi
   sa_fill_kept_streams
   n=${#KEPT_AUDIO_ST[@]}
   if (( n == 0 )); then
+    if [[ "$SA_PHASE" == decide ]]; then
+      FILE_DECISION[$i]=skip
+      FILE_DECISION_WHY[$i]="no audio track"
+      return 0
+    fi
     echo "$(sa_ts) No audio track left in this file. Skipping."
     SKIPPED_LIST+=("${src} (no audio track)")
     FILE_STATE[$i]=skip
@@ -2603,31 +2713,53 @@ sa_process_one_work() {
   fi
   sa_store_info_as IN
   sa_copy_stream_snapshot IN
-  (( SWAP_SHOWN++ )) || true
-  sa_open_file "${src##*/}" "$SWAP_SHOWN" "$SWAP_TOTAL"
-  if (( SWAP_SHOWN == 1 )); then
-    sa_print_verbose
+  if [[ "$SA_PHASE" == apply ]]; then
+    (( SA_APPLY_SHOWN++ )) || true
+    sa_open_file "${src##*/}" "$SA_APPLY_SHOWN" "$SWAP_TOTAL"
   else
-    sa_print_facts
-    sa_print_stream_table
+    (( SWAP_SHOWN++ )) || true
+    if [[ "$SA_PHASE" == decide ]] && (( APPLY_REST || (TOGETHER && SWAP_SHOWN > 1) )); then
+      :
+    else
+      sa_open_file "${src##*/}" "$SWAP_SHOWN" "$SWAP_TOTAL"
+      if (( SWAP_SHOWN == 1 )); then
+        sa_print_verbose
+      else
+        sa_print_facts
+        sa_print_stream_table
+      fi
+    fi
   fi
   if (( n == 1 )); then
     why="1"
   elif ! why=$(sa_expand_slots "$n" "$ORDER_SPEC"); then
     why="${FILE_WHY[$i]}"
   fi
-  sa_print_audio_plan "$why"
+  if [[ "$SA_PHASE" != apply ]]; then
+    if [[ "$SA_PHASE" == decide ]] && (( APPLY_REST || (TOGETHER && SWAP_SHOWN > 1) )); then
+      :
+    else
+      sa_print_audio_plan "$why"
+    fi
+  fi
   order="$why"
-  if (( APPLY_REST || (TOGETHER && SWAP_SHOWN > 1) )) && [[ -n "${REST_ORDER:-$ORDER_SPEC}" ]]; then
+  if [[ "$SA_PHASE" == apply && "${FILE_DECISION[$i]:-}" == write ]]; then
+    order="${FILE_DECIDED_ORDER[$i]}"
+  elif (( APPLY_REST || (TOGETHER && SWAP_SHOWN > 1) )) && [[ -n "${REST_ORDER:-$ORDER_SPEC}" ]]; then
     if (( n == 1 )); then
       order="1"
     elif ! order=$(sa_expand_slots "$n" "${REST_ORDER:-$ORDER_SPEC}"); then
+      if [[ "$SA_PHASE" == decide ]]; then
+        FILE_DECISION[$i]=skip
+        FILE_DECISION_WHY[$i]="order does not fit"
+        return 0
+      fi
       echo "$(sa_ts) Order ${REST_ORDER:-$ORDER_SPEC} does not fit this file. Skipping."
       SKIPPED_LIST+=("${src} (order does not fit)")
       FILE_STATE[$i]=skip
       return 0
     fi
-  elif (( ! DO_YES )) && (( script_is_run_interactively )); then
+  elif [[ "$SA_PHASE" != apply ]] && (( ! DO_YES )) && (( script_is_run_interactively )); then
     echo
     if (( DEFAULT_SET )) && sa_slots_are_identity "$order" "$n"; then
       sa_print_question "Make audio track ${DEFAULT_AUDIO} the default?"
@@ -2663,19 +2795,34 @@ sa_process_one_work() {
           order="$REPLY"
           if ! order=$(sa_expand_slots "$n" "$ORDER_SPEC"); then
             echo "$(sa_ts) That order does not fit this file. Skipping."
-            SKIPPED_LIST+=("${src} (order does not fit)")
+            if [[ "$SA_PHASE" == decide ]]; then
+              FILE_DECISION[$i]=skip
+              FILE_DECISION_WHY[$i]="order does not fit"
+            else
+              SKIPPED_LIST+=("${src} (order does not fit)")
+            fi
             return 0
           fi
           REST_ORDER="$ORDER_SPEC"
           sa_print_selected "order ${ORDER_SPEC}"
         else
-          SKIPPED_LIST+=("${src} (left as it is)")
+          if [[ "$SA_PHASE" == decide ]]; then
+            FILE_DECISION[$i]=skip
+            FILE_DECISION_WHY[$i]="left as it is"
+          else
+            SKIPPED_LIST+=("${src} (left as it is)")
+          fi
           return 0
         fi
         ;;
       s)
         sa_print_selected "skip this file"
-        SKIPPED_LIST+=("${src} (skipped)")
+        if [[ "$SA_PHASE" == decide ]]; then
+          FILE_DECISION[$i]=skip
+          FILE_DECISION_WHY[$i]="skipped"
+        else
+          SKIPPED_LIST+=("${src} (skipped)")
+        fi
         return 0
         ;;
       a)
@@ -2687,7 +2834,12 @@ sa_process_one_work() {
       q) sa_quit ;;
       *)
         echo "$(sa_ts) That is not a choice. Skipping."
-        SKIPPED_LIST+=("${src} (skipped)")
+        if [[ "$SA_PHASE" == decide ]]; then
+          FILE_DECISION[$i]=skip
+          FILE_DECISION_WHY[$i]="skipped"
+        else
+          SKIPPED_LIST+=("${src} (skipped)")
+        fi
         return 0
         ;;
     esac
@@ -2696,14 +2848,29 @@ sa_process_one_work() {
   if sa_slots_are_identity "$order" "$n" && (( ${#KEPT_AUDIO_ST[@]} == ${#AUDIO_ST[@]} && ${#KEPT_SUBTITLE_ST[@]} == ${#SUBTITLE_ST[@]} )); then
     if (( ! DEFAULT_SET )) || [[ "$(sa_loaded_default_audio)" == "$DEFAULT_AUDIO" ]]; then
       if (( DEFAULT_SET )); then
-        echo "$(sa_ts) Audio track ${DEFAULT_AUDIO} is already the default. Skipping."
-        SKIPPED_LIST+=("${src} (already the default)")
+        if [[ "$SA_PHASE" == decide ]]; then
+          FILE_DECISION[$i]=skip
+          FILE_DECISION_WHY[$i]="already the default"
+        else
+          echo "$(sa_ts) Audio track ${DEFAULT_AUDIO} is already the default. Skipping."
+          SKIPPED_LIST+=("${src} (already the default)")
+        fi
       else
-        echo "$(sa_ts) That order leaves the audio as it is. Skipping."
-        SKIPPED_LIST+=("${src} (left as it is)")
+        if [[ "$SA_PHASE" == decide ]]; then
+          FILE_DECISION[$i]=skip
+          FILE_DECISION_WHY[$i]="left as it is"
+        else
+          echo "$(sa_ts) That order leaves the audio as it is. Skipping."
+          SKIPPED_LIST+=("${src} (left as it is)")
+        fi
       fi
       return 0
     fi
+  fi
+  if [[ "$SA_PHASE" == decide ]]; then
+    FILE_DECISION[$i]=write
+    FILE_DECIDED_ORDER[$i]="$order"
+    return 0
   fi
   subp=""
   if (( SWAP_SUBS )); then
@@ -3045,7 +3212,7 @@ fi
 
 sa_print_run_settings
 
-if (( DRY_RUN )); then
+if (( DRY_RUN )) && { (( DO_YES )) || (( ! script_is_run_interactively )); }; then
   echo "$(sa_ts) Dry run: nothing written."
   for i in "${!FILES[@]}"; do
     sa_process_one "$i" || true
@@ -3053,13 +3220,35 @@ if (( DRY_RUN )); then
   exit 0
 fi
 
+if (( DRY_RUN )); then
+  echo "$(sa_ts) Dry run: nothing written."
+fi
+
 if (( ! DO_YES )) && (( ! script_is_run_interactively )); then
   echo "$(sa_ts) Not a terminal: nothing written. Add -y to swap without asking."
   exit 0
 fi
 
-for i in "${!FILES[@]}"; do
-  sa_process_one "$i" || true
-done
+if (( ! DO_YES )) && (( script_is_run_interactively )); then
+  sa_collect_question_info
+  SA_PHASE=decide
+  echo
+  echo "$(sa_ts) Questions for the files. Nothing is written until every question is answered."
+  for i in "${!FILES[@]}"; do
+    sa_process_one "$i" || true
+  done
+  SA_PHASE=apply
+  SA_APPLY_SHOWN=0
+  echo
+  echo "$(sa_ts) Applying the answers"
+  for i in "${!FILES[@]}"; do
+    sa_process_one "$i" || true
+  done
+  SA_PHASE=""
+else
+  for i in "${!FILES[@]}"; do
+    sa_process_one "$i" || true
+  done
+fi
 
 exit "$return_code"
