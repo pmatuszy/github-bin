@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261222.085055 - script_arrow_menu: a menu that does not fit on screen must not fail under set -e and the ERR trap
 # v. 20261219.201725 - script_arrow_menu: always draw the full menu; drop the short on-screen window
 # v. 20261219.201125 - script_arrow_menu: keep fast Up/Down redraw on-screen; window a menu taller than the terminal
 # v. 20261219.200742 - script_arrow_menu: faster redraw (no sed/tput per line; rewrite only moved rows)
@@ -28,6 +29,10 @@
 # v. 20260716.173600 - print_version_banner uses CALLER_SCRIPT version fields
 # v. 20260716.163300 - versioning v. YYYYMMDD.HH24MISS; parse first # v. YYYYMMDD.HHMMSS line
 
+# 2026.12.22 - v. 1.78.085055 - script_arrow_menu: if the menu does not fit on screen, the fit
+#                        check returns success. Under set -e and the ERR trap, rename.sh
+#                        otherwise stopped at "Use colors?" with
+#                        "FAILED COMMAND: (( menu_start_row + rows <= term_lines ))".
 # 2026.12.19 - v. 1.77.201725 - script_arrow_menu: always print the full list. A menu taller
 #                        than the terminal stays complete in the scrollback. Up/Down still
 #                        rewrites only the changed rows when the whole menu fits on screen.
@@ -1049,10 +1054,13 @@ script_arrow_menu() {
     term_lines="$(script_arrow_lines)"
     menu_on_screen=0
     if (( menu_start_row > 0 )); then
-      (( menu_start_row + rows <= term_lines )) && menu_on_screen=1
+      if (( menu_start_row + rows <= term_lines )); then
+        menu_on_screen=1
+      fi
     elif (( rows + 2 <= term_lines )); then
       menu_on_screen=1
     fi
+    return 0
   }
 
   script_arrow_menu_draw() {
