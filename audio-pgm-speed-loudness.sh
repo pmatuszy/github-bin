@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# v. 20261223.073651 - call ensure_org_dir after a successful conversion; the call had been truncated to ensure_org_di
 # v. 20261222.195630 - check for rar instead of the misspelled command ra; offer to install missing rename or rar when run as root
 # v. 20261116.224800 - no blank line between question/prompt and arrow menu
 # v. 20261116.160000 - proceed and episode zero-pad menus use script_arrow_menu
@@ -33,6 +34,9 @@
 # v. 20260810.160147 - pre-scan volumedetect table; before/after dB; end-of-run summary
 # v. 20260810.152506 - rename to audio-pgm-speed-loudness.sh (drop CURRENT-DIRECTORY suffix)
 # v. 20260810.152137 - add English rewrite: cwd atempo+speechnorm, fix find grouping, safe file loop
+# 2026.12.23 - v. 0.13 - After converting a file, the script called ensure_org_di, which is not a function,
+#   and stopped with "ensure_org_di: command not found". The call is now ensure_org_dir, so org/ is
+#   created and the converted source is moved into it.
 # 2026.12.22 - v. 0.12 - The startup check looked for a command named ra, so the script stopped with
 #   "ERROR: 'ra' not found on PATH (required)." The command used to pack org/ is rar.
 #   The check now looks for rar. If rename or rar is missing and the script runs as root
@@ -1402,7 +1406,7 @@ else
       chmod --reference="$src" -- "$output_file" 2>/dev/null || true
       chown --reference="$src" -- "$output_file" 2>/dev/null || true
       touch --reference="$src" -- "$output_file" 2>/dev/null || true
-      ensure_org_di
+      ensure_org_dir
       mv -v -- "$src" org/
 
       OUT_SRC+=("$src")
