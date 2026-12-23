@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
+# v. 20261206.162900 - extract: fall back to python3 tarfile when GNU tar fails (openat2/ENOSYS)
 # v. 20261120.084500 - run_exiftool via "$SCRIPT_ENV_BIN" (/bin/env, else /usr/bin/env, else type -P env)
 # v. 20261117.091500 - run_exiftool: always /bin/env (never bare env)
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.091802 - install/reinstall prompts: show [q] quit in [y/N/q] and [Y/n/q]
 
+# 2026.12.06 - v. 1.11 - extract via python3 tarfile when GNU tar fails (openat2 ENOSYS on
+#   some kernels/hosts: "Cannot open/mkdir: Function not implemented")
 # 2026.11.17 - v. 1.10 - run_exiftool always uses /bin/env (PGM interactive shells define an
 #   env function; do not probe type -t / fall back to bare env).
 # 2026.08.05 - v. 1.9 - install/reinstall/update prompts: print [q] quit option; handle q/Q explicitly
@@ -252,6 +255,75 @@ prompt_install_if_missing() {
     esac
 }
 
+# Extract Image-ExifTool-*.tar.gz into the current directory.
+# Prefer GNU tar; on failure (notably openat2 ENOSYS: "Function not implemented"),
+# fall back to python3's tarfile module, which does not use openat2.
+extract_exiftool_archive() {
+    local archive="$1"
+    local extracted_dir="$2"
+    local tar_rc=0
+    local tar_err=""
+    local enosys=0
+    local err_lines=0
+
+    rm -rf "${extracted_dir}"
+    tar_err="$(mktemp "${TMP_WORK_DIR:-/tmp}/tar-extract.XXXXXX")"
+
+    echo "Extracting with tar..."
+    set +e
+    tar -xzf "$archive" 2>"$tar_err"
+    tar_rc=$?
+    set -e
+
+    if (( tar_rc == 0 )) && [[ -x "${extracted_dir}/exiftool" ]]; then
+        rm -f "$tar_err"
+        return 0
+    fi
+
+    if [[ -s "$tar_err" ]]; then
+        err_lines="$(wc -l <"$tar_err" | tr -d ' ')"
+        if grep -Fq 'Function not implemented' "$tar_err"; then
+            enosys=1
+        fi
+        # ENOSYS floods thousands of identical lines — show a short sample only.
+        if (( enosys )) && (( err_lines > 20 )); then
+            head -n 8 "$tar_err" >&2
+            echo "... (${err_lines} tar error lines; truncated)" >&2
+            tail -n 3 "$tar_err" >&2
+        else
+            cat "$tar_err" >&2
+        fi
+    fi
+    rm -f "$tar_err"
+
+    if (( tar_rc != 0 )); then
+        echo "WARNING: tar extract failed (exit ${tar_rc})." >&2
+        if (( enosys )); then
+            echo "WARNING: This looks like GNU tar openat2/ENOSYS (common on some kernels/hosts)." >&2
+        fi
+    elif [[ ! -x "${extracted_dir}/exiftool" ]]; then
+        echo "WARNING: tar reported success but ${extracted_dir}/exiftool is missing." >&2
+    fi
+
+    echo "Falling back to python3 tarfile extract..."
+    need_cmd python3
+    rm -rf "${extracted_dir}"
+    python3 - "$archive" <<'PY'
+import sys
+import tarfile
+
+archive = sys.argv[1]
+with tarfile.open(archive, "r:gz") as tf:
+    tf.extractall(".")
+PY
+
+    if [[ ! -x "${extracted_dir}/exiftool" ]]; then
+        echo "ERROR: Extracted exiftool executable not found after tar and python3 fallback." >&2
+        exit 1
+    fi
+    echo "Python extract succeeded."
+}
+
 # If exiftool is already installed, show its version and ask: update/install or quit.
 prompt_if_already_installed() {
     local latest="$1"
@@ -336,13 +408,7 @@ main() {
     echo "Downloading ${archive}..."
     download_file "$url" "$archive"
 
-    echo "Extracting..."
-    tar -xzf "$archive"
-
-    if [[ ! -x "${extracted_dir}/exiftool" ]]; then
-        echo "ERROR: Extracted exiftool executable not found." >&2
-        exit 1
-    fi
+    extract_exiftool_archive "$archive" "$extracted_dir"
 
     echo "Testing downloaded ExifTool..."
     run_exiftool perl "${extracted_dir}/exiftool" -ver >/dev/null
