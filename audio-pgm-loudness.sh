@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261226.180400 - empty-audio question offers the printed suggestions; f processes answers already given and stops asking
 # v. 20261226.160720 - yes/no questions use the arrow menu; Up/Down and the typed key both work
 # v. 20261222.162357 - always keep a backup while normalizing; remove a temporary backup after the result is checked and accepted
 # v. 20261220.075619 - empty-audio questions list every answer; f processes files already answered yes
@@ -52,6 +53,7 @@
 # v. 20260801.144550 - normalize: map streams individually; skip MP4-unmappable timecode (tmcd) only
 # v. 20260716.163224 - versioning format v. YYYYMMDD.HH24MISS
 
+# 2026.12.26 - v. 0.5.71 - The empty-audio question lists the suggestions printed for that file. Suggestion 1 rechecks and removes audio that is still empty. When the scan suggested a swap, the next suggestion runs audio-pgm-swap-audio.sh --order 2,1 --subtitles no. When the scan suggested a better default, the next suggestion runs --default N --subtitles no --languages all. The original is kept as the swap backup. n leaves the file. a does suggestion 1 for this file and the rest of the batch. f processes files already answered with suggestion 1, leaves this file and the files not answered yet, and stops asking. q processes those same answered files and quits. --drop-empty still removes every track that stays empty, without asking.
 # 2026.12.26 - v. 0.5.70 - Yes/no questions use the shared arrow menu. Up/Down move the highlight,
 #   Enter or Space accepts, and y, n, or q still answers at once. A read timeout still takes the default.
 # 2026.12.22 - v. 0.5.69 - Before normalizing, always move the original aside so it can be restored. If originals are not kept with --save-original, that copy is temporary: name.ext.loudness-temp-backup.PID.ext. It is removed after the normalized result has been measured and accepted. A result that is quieter than the original, or that cannot be measured, is restored from the backup. A failed or interrupted normalization is restored too. If a quieter result cannot be restored, the file is counted as failed. Backups kept with --save-original stay after a successful normalization.
@@ -292,14 +294,19 @@ Options:
   --drop-empty         After the scan, remove audio tracks that are still empty
                        on a full remeasure. Without this option, an interactive
                        run reprints each file that has an empty track and asks
-                       about that file, in batches. Each question lists every
-                       answer. Y rechecks the file and removes tracks that are
-                       still empty. n leaves the file. a accepts this file and
-                       the rest of the batch. f processes files already answered
-                       yes in this batch, then asks the current file again.
-                       q stops after rechecking files already answered yes.
-                       --scan-only never removes tracks. A non-interactive run
-                       without --drop-empty leaves empty tracks in place.
+                       about that file, in batches. Each question lists the
+                       suggestions printed for that file. 1 rechecks the file
+                       and removes tracks that are still empty. When the scan
+                       suggested a swap or a better default, the next numbers
+                       run that audio-pgm-swap-audio.sh command for this file
+                       and keep the original as the swap backup. n leaves the
+                       file. a does suggestion 1 for this file and the rest of
+                       the batch. f processes files already answered with
+                       suggestion 1, leaves this file and the files not answered
+                       yet, and stops asking. q processes those answered files
+                       and quits. --scan-only never removes tracks. A
+                       non-interactive run without --drop-empty leaves empty
+                       tracks in place.
   --scan-percent N     Fraction of each large file to measure (1–100; default 100).
                        Values below 100 scan the middle portion only (e.g. 50 scans
                        from 25% to 75% of duration). Applies only to files large
@@ -2450,7 +2457,14 @@ declare -A LOUDNESS_TRACK_NORM_MEAN=()
 declare -A LOUDNESS_TRACK_NORM_STATUS=()
 declare -A LOUDNESS_TRACK_NORM_ORD=()
 declare -A LOUDNESS_EMPTY_TRACKS=()
+declare -A LOUDNESS_EMPTY_NTRACKS=()
+declare -A LOUDNESS_EMPTY_SWAP=()
+declare -A LOUDNESS_EMPTY_DEFAULT_N=()
+declare -A LOUDNESS_EMPTY_DEFAULT_ORD=()
 declare -ga LOUDNESS_EMPTY_FILES=()
+# Set by the empty-audio question: remove, swap, default, leave, batch, finish, quit.
+LOUDNESS_EMPTY_CHOICE_ACTION=""
+LOUDNESS_EMPTY_CHOICE_DEFAULT_N=""
 declare -gA LOUDNESS_BLOCK_SAVED=()
 declare -gA LOUDNESS_BLOCK_SAVED_N=()
 declare -gA LOUDNESS_BLOCK_SAVED_EXTRA=()
@@ -2607,6 +2621,7 @@ loudness_suggest_remove_empty_tracks() {
   done
   kept_n=$(( ntracks - empty_n ))
   (( kept_n < 0 )) && kept_n=0
+  LOUDNESS_EMPTY_NTRACKS["$file"]=$ntracks
 
   if (( kept_n == 0 )); then
     if (( empty_n == 1 )); then
@@ -2640,6 +2655,7 @@ loudness_suggest_swap_quiet_first_track() {
 
   loudness_queue_scan_line "$(printf '%b  SUGGEST%b  or swap the tracks, so track 2 becomes track 1 and the default.' "$YELLOW" "$RESET")"
   loudness_queue_scan_line "$(printf '           audio-pgm-swap-audio.sh --order 2,1 --subtitles no -- %q' "$file")"
+  LOUDNESS_EMPTY_SWAP["$file"]=1
 }
 
 # Default track is empty or very quiet, and another track is normal or loud.
@@ -2689,6 +2705,8 @@ loudness_suggest_better_default() {
 
   loudness_queue_scan_line "$(printf '%b  SUGGEST%b  or leave the order and mark a:%s as the default.' "$YELLOW" "$RESET" "$best_i")"
   loudness_queue_scan_line "$(printf '           audio-pgm-swap-audio.sh --default %s --subtitles no --languages all -- %q' "$((best_i + 1))" "$file")"
+  LOUDNESS_EMPTY_DEFAULT_ORD["$file"]=$best_i
+  LOUDNESS_EMPTY_DEFAULT_N["$file"]=$((best_i + 1))
 }
 
 # File row is not NORMAL/TOO QUIET, but another track is. Offer that track only.
@@ -5082,6 +5100,10 @@ loudness_clear_saved_file_blocks() {
   LOUDNESS_BLOCK_SAVED=()
   LOUDNESS_BLOCK_SAVED_N=()
   LOUDNESS_BLOCK_SAVED_EXTRA=()
+  LOUDNESS_EMPTY_NTRACKS=()
+  LOUDNESS_EMPTY_SWAP=()
+  LOUDNESS_EMPTY_DEFAULT_N=()
+  LOUDNESS_EMPTY_DEFAULT_ORD=()
 }
 
 # Keep the queued scan lines so the empty-track question can reprint this file.
@@ -5696,33 +5718,139 @@ loudness_remove_empty_tracks_in_files() {
   done
 }
 
+# Phrase for suggestion 1, matching the remove line printed under the file.
+loudness_empty_remove_phrase() {
+  local file="$1"
+  local ords="${LOUDNESS_EMPTY_TRACKS[$file]:-}"
+  local ntracks="${LOUDNESS_EMPTY_NTRACKS[$file]:-0}"
+  local ord list="" empty_n=0 kept_n=0
+
+  ords="${ords# }"
+  for ord in $ords; do
+    empty_n=$((empty_n + 1))
+    if [[ -n "$list" ]]; then
+      list+=", a:${ord}"
+    else
+      list="a:${ord}"
+    fi
+  done
+  [[ -n "$list" ]] || list="audio"
+  kept_n=$(( ntracks - empty_n ))
+  (( kept_n < 0 )) && kept_n=0
+  if (( kept_n == 0 )); then
+    printf 'recheck, then remove the empty audio. The picture stays.'
+  else
+    printf 'recheck, then remove empty %s. The other audio stays.' "$list"
+  fi
+}
+
+loudness_swap_audio_script() {
+  local here candidate
+  here="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  for candidate in \
+    "${here}/audio-pgm-swap-audio.sh" \
+    "${profile_location_dir:-$HOME}/bin/audio-pgm-swap-audio.sh"
+  do
+    if [[ -f "$candidate" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  candidate="$(command -v audio-pgm-swap-audio.sh 2>/dev/null || true)"
+  if [[ -n "$candidate" && -f "$candidate" ]]; then
+    printf '%s' "$candidate"
+    return 0
+  fi
+  return 1
+}
+
+# Run the swap or default command printed for this file. Keep the original.
+loudness_run_empty_swap_suggestion() {
+  local file="$1" mode="$2" default_n="${3:-}"
+  local script colors=no rc=0
+
+  if ! script="$(loudness_swap_audio_script)"; then
+    echo "    FAILED: audio-pgm-swap-audio.sh was not found. ${file} was left as it is."
+    return 1
+  fi
+  loudness_colors_enabled && colors=yes
+  echo
+  if [[ "$mode" == swap ]]; then
+    echo "  Swapping audio in ${file}"
+    bash "$script" -y --colors "$colors" --order 2,1 --subtitles no -- "$file" || rc=$?
+  else
+    echo "  Marking audio track ${default_n} as the default in ${file}"
+    bash "$script" -y --colors "$colors" --default "$default_n" --subtitles no --languages all -- "$file" || rc=$?
+  fi
+  if (( rc != 0 )); then
+    echo "    FAILED: the audio change did not finish for ${file}"
+    return 1
+  fi
+  return 0
+}
+
 loudness_read_drop_empty_file_choice() {
+  local file="$1"
+  local n=1 key cmd
+  local -a items=() actions=()
+  local quoted
+
+  LOUDNESS_EMPTY_CHOICE_ACTION=leave
+  LOUDNESS_EMPTY_CHOICE_DEFAULT_N=""
   if ! loudness_is_interactive; then
     REPLY=n
     return 0
   fi
 
-  loudness_print_question 'Remove empty audio from this file after a full silence recheck?'
+  quoted="$(printf '%q' "$file")"
+  items+=( "1|Suggestion 1: $(loudness_empty_remove_phrase "$file")" )
+  actions+=( remove )
+
+  if [[ "${LOUDNESS_EMPTY_SWAP[$file]:-}" == 1 ]]; then
+    n=$((n + 1))
+    cmd="audio-pgm-swap-audio.sh --order 2,1 --subtitles no -- ${quoted}"
+    items+=( "${n}|Suggestion ${n}: swap the tracks, so track 2 becomes track 1 and the default."$'\n'"    ${cmd}" )
+    actions+=( swap )
+  fi
+  if [[ -n "${LOUDNESS_EMPTY_DEFAULT_N[$file]:-}" ]]; then
+    n=$((n + 1))
+    cmd="audio-pgm-swap-audio.sh --default ${LOUDNESS_EMPTY_DEFAULT_N[$file]} --subtitles no --languages all -- ${quoted}"
+    items+=( "${n}|Suggestion ${n}: leave the order and mark a:${LOUDNESS_EMPTY_DEFAULT_ORD[$file]} as the default."$'\n'"    ${cmd}" )
+    actions+=( default )
+  fi
+  items+=(
+    "n|Leave this file as it is"
+    "a|Do suggestion 1 for this file and the rest of this batch"
+    "f|Process files already answered with suggestion 1, and stop asking"
+    "q|Stop after processing files already answered with suggestion 1"
+  )
+
+  loudness_print_question 'Which suggestion do you want for this file?'
   loudness_init_colors
-  loudness_arrow_menu y \
-    "y|Recheck this file and remove audio that is still empty (default)" \
-    "n|Leave empty audio in this file" \
-    "a|Recheck this file and the rest of this batch, and remove audio that is still empty" \
-    "f|Process files answered yes so far, then ask this file again" \
-    "q|Stop after rechecking files already answered yes in this batch"
-  case "$(loudness_choice "$REPLY")" in
-    n) REPLY=N ;;
-    a) REPLY=A ;;
-    f) REPLY=F ;;
-    q) REPLY=Q ;;
-    *) REPLY=Y ;;
+  loudness_arrow_menu 1 "${items[@]}"
+  key="$(loudness_choice "$REPLY")"
+  case "$key" in
+    n) LOUDNESS_EMPTY_CHOICE_ACTION=leave ;;
+    a) LOUDNESS_EMPTY_CHOICE_ACTION=batch ;;
+    f) LOUDNESS_EMPTY_CHOICE_ACTION=finish ;;
+    q) LOUDNESS_EMPTY_CHOICE_ACTION=quit ;;
+    *)
+      if [[ "$key" =~ ^[0-9]+$ ]] && (( key >= 1 && key <= ${#actions[@]} )); then
+        LOUDNESS_EMPTY_CHOICE_ACTION="${actions[$((key - 1))]}"
+        if [[ "$LOUDNESS_EMPTY_CHOICE_ACTION" == default ]]; then
+          LOUDNESS_EMPTY_CHOICE_DEFAULT_N="${LOUDNESS_EMPTY_DEFAULT_N[$file]}"
+        fi
+      else
+        LOUDNESS_EMPTY_CHOICE_ACTION=remove
+      fi
+      ;;
   esac
 }
 
 loudness_offer_drop_empty_tracks() {
   local file failed=0
   local nfiles=0 batch_size=50 idx=0 batch_end=0 batch_n=0 batch_no=0
-  local q=0 r=0 stop=0 processed_now=0
+  local q=0 r=0 stop=0 processed_now=0 finish_asking=0 acted_now=0
   local -a accepted=()
 
   LOUDNESS_DROP_FAILED=0
@@ -5765,6 +5893,8 @@ loudness_offer_drop_empty_tracks() {
     accepted=()
     stop=0
     processed_now=0
+    finish_asking=0
+    acted_now=0
 
     if (( nfiles > 1 )); then
       echo
@@ -5779,37 +5909,56 @@ loudness_offer_drop_empty_tracks() {
         echo "Question $(( q - idx + 1 )) of ${batch_n}"
       fi
       loudness_reprint_saved_file_block "$file"
-      loudness_read_drop_empty_file_choice
-      case "$REPLY" in
-        Q)
+      loudness_read_drop_empty_file_choice "$file"
+      case "$LOUDNESS_EMPTY_CHOICE_ACTION" in
+        quit)
           loudness_print_selected 'quit'
           stop=1
           break
           ;;
-        N)
-          loudness_print_selected "no (leave empty audio in this file)"
+        leave)
+          loudness_print_selected "leave this file as it is"
           q=$((q + 1))
           ;;
-        A)
-          loudness_print_selected 'yes for this file and the rest of this batch'
+        batch)
+          loudness_print_selected 'suggestion 1 for this file and the rest of this batch'
           for (( r = q; r < batch_end; r++ )); do
             accepted+=("${LOUDNESS_EMPTY_FILES[$r]}")
           done
           break
           ;;
-        F)
-          loudness_print_selected 'process files answered yes so far'
+        finish)
+          loudness_print_selected 'process files already answered with suggestion 1, and stop asking'
           if (( ${#accepted[@]} == 0 )); then
-            echo "Nothing to process yet. No file in this batch has been answered yes."
+            echo "No file in this batch has been answered with suggestion 1 yet."
           else
             loudness_remove_empty_tracks_in_files "${accepted[@]}"
             failed=$LOUDNESS_DROP_FAILED
             processed_now=1
             accepted=()
           fi
+          echo "Stopped asking. This file and the files not answered yet were left as they are."
+          finish_asking=1
+          break
+          ;;
+        swap)
+          loudness_print_selected 'swap the tracks, so track 2 becomes track 1 and the default'
+          acted_now=1
+          if ! loudness_run_empty_swap_suggestion "$file" swap; then
+            failed=1
+          fi
+          q=$((q + 1))
+          ;;
+        default)
+          loudness_print_selected "leave the order and mark audio track ${LOUDNESS_EMPTY_CHOICE_DEFAULT_N} as the default"
+          acted_now=1
+          if ! loudness_run_empty_swap_suggestion "$file" default "$LOUDNESS_EMPTY_CHOICE_DEFAULT_N"; then
+            failed=1
+          fi
+          q=$((q + 1))
           ;;
         *)
-          loudness_print_selected 'yes (recheck and remove empty audio from this file)'
+          loudness_print_selected 'suggestion 1 (recheck and remove empty audio from this file)'
           accepted+=("$file")
           q=$((q + 1))
           ;;
@@ -5819,7 +5968,7 @@ loudness_offer_drop_empty_tracks() {
     if (( ${#accepted[@]} > 0 )); then
       loudness_remove_empty_tracks_in_files "${accepted[@]}"
       failed=$LOUDNESS_DROP_FAILED
-    elif (( ! stop && ! processed_now )); then
+    elif (( ! stop && ! processed_now && ! finish_asking && ! acted_now )); then
       echo
       echo "No empty audio selected in this batch."
     fi
@@ -5828,6 +5977,9 @@ loudness_offer_drop_empty_tracks() {
       LOUDNESS_STOPPED_BY_USER=yes
       return_code=0
       exit 0
+    fi
+    if (( finish_asking )); then
+      break
     fi
     idx=$batch_end
   done
@@ -5861,6 +6013,10 @@ scan_media_files_with_report() {
       unset 'LOUDNESS_EMPTY_TRACKS[$empty_key]'
     done
   fi
+  LOUDNESS_EMPTY_NTRACKS=()
+  LOUDNESS_EMPTY_SWAP=()
+  LOUDNESS_EMPTY_DEFAULT_N=()
+  LOUDNESS_EMPTY_DEFAULT_ORD=()
   NORMALIZE_FILES=()
   NORMALIZE_MAX=()
   NORMALIZE_MEAN=()
