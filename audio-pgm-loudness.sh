@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261226.182629 - finish the normalize progress bar at 100% before printing OK
 # v. 20261226.180400 - empty-audio question offers the printed suggestions; f processes answers already given and stops asking
 # v. 20261226.160720 - yes/no questions use the arrow menu; Up/Down and the typed key both work
 # v. 20261222.162357 - always keep a backup while normalizing; remove a temporary backup after the result is checked and accepted
@@ -53,6 +54,7 @@
 # v. 20260801.144550 - normalize: map streams individually; skip MP4-unmappable timecode (tmcd) only
 # v. 20260716.163224 - versioning format v. YYYYMMDD.HH24MISS
 
+# 2026.12.26 - v. 0.5.72 - While a file is normalized, the progress bar stays on one line and reaches 100% before OK is printed. The next line is not drawn until that bar has finished. A later file no longer prints the GoPro two-pass note left over from an earlier GoPro MP4.
 # 2026.12.26 - v. 0.5.71 - The empty-audio question lists the suggestions printed for that file. Suggestion 1 rechecks and removes audio that is still empty. When the scan suggested a swap, the next suggestion runs audio-pgm-swap-audio.sh --order 2,1 --subtitles no. When the scan suggested a better default, the next suggestion runs --default N --subtitles no --languages all. The original is kept as the swap backup. n leaves the file. a does suggestion 1 for this file and the rest of the batch. f processes files already answered with suggestion 1, leaves this file and the files not answered yet, and stops asking. q processes those same answered files and quits. --drop-empty still removes every track that stays empty, without asking.
 # 2026.12.26 - v. 0.5.70 - Yes/no questions use the shared arrow menu. Up/Down move the highlight,
 #   Enter or Space accepts, and y, n, or q still answers at once. A read timeout still takes the default.
@@ -3627,7 +3629,7 @@ loudness_draw_progress() {
 
 loudness_progress_reader() {
   local total_sec="$1" label="${2:-}"
-  local line key val out_s=0 spd="--" frac=""
+  local line key val out_s=0 spd="--" frac="" drew=0
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ "$line" == *=* ]] || continue
     key="${line%%=*}"
@@ -3648,10 +3650,20 @@ loudness_progress_reader() {
           }')"
         fi
         loudness_draw_progress "$frac" "$out_s" "$total_sec" "$spd" "$label"
+        drew=1
         ;;
     esac
   done
-  printf '\n'
+  # ffmpeg can exit while the last drawn percent is still short of the length.
+  # Finish that same line at 100% before anything else is printed.
+  if (( drew )) && [[ -n "$total_sec" ]] && awk -v t="$total_sec" 'BEGIN { exit !(t+0 > 0) }'; then
+    if [[ "$frac" != 1 && "$frac" != 1.0000 ]]; then
+      loudness_draw_progress 1 "$total_sec" "$total_sec" "$spd" "$label"
+    fi
+  fi
+  if (( drew )); then
+    printf '\n'
+  fi
 }
 
 # Run ffmpeg with optional live progress on a TTY.
@@ -3667,16 +3679,23 @@ loudness_ffmpeg_with_progress() {
   fi
 
   if (( use_bar )); then
+    local progress_fifo reader_pid=""
+    progress_fifo="$(mktemp -u "${TMPDIR:-/tmp}/loudness-progress.XXXXXX")"
+    mkfifo "$progress_fifo"
+    loudness_progress_reader "$total_sec" "$label" < "$progress_fifo" &
+    reader_pid=$!
     if command -v stdbuf >/dev/null 2>&1; then
-      stdbuf -oL ffmpeg -progress pipe:1 "$@" > >(loudness_progress_reader "$total_sec" "$label") 2>"$stderr_log" &
+      stdbuf -oL ffmpeg -progress pipe:1 "$@" > "$progress_fifo" 2>"$stderr_log" &
     else
-      ffmpeg -progress pipe:1 "$@" > >(loudness_progress_reader "$total_sec" "$label") 2>"$stderr_log" &
+      ffmpeg -progress pipe:1 "$@" > "$progress_fifo" 2>"$stderr_log" &
     fi
     LOUDNESS_FFMPEG_PID=$!
     wait "$LOUDNESS_FFMPEG_PID"
     rc=$?
     LOUDNESS_FFMPEG_PID=""
-    wait 2>/dev/null || true
+    # The bar must reach its last line, including the newline, before OK is printed.
+    wait "$reader_pid" 2>/dev/null || true
+    rm -f -- "$progress_fifo"
     return "$rc"
   fi
 
@@ -4754,6 +4773,8 @@ normalize_file_inplace() {
   local tmp ref ffmpeg_rc=0 ts_ref stderr_log total_sec=""
   local -a encoder_args=() map_args=() tag_args=() movflags_args=() filter_args=()
 
+  NORMALIZE_GOPRO_TWO_PASS=0
+  NORMALIZE_GOPRO_PASS2_STRATEGY=
   if normalize_file_should_gopro_two_pass "$src" "$dest"; then
     normalize_file_inplace_gopro_two_pass "$src" "$dest" "$filter"
     return $?
