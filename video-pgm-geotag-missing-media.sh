@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261226.142746 - read .kml tracks that have a time and a position
 # v. 20261226.141439 - the subdirectory question prints its choices only in the arrow menu
 # v. 20261222.155114 - suggest nearby geotagged files from the same directory, and [M] prints their Google Maps links
 # v. 20261116.224800 - no blank line between question/prompt and arrow menu
@@ -93,6 +94,9 @@
 # v. 20261009.160131 - also read .tcx tracks; a Trackpoint with a time and a position is used like a GPX point
 # v. 20261009.151425 - report which photos and videos have no location, and write one from the nearest GPX point
 
+# 2026.12.26 - v. 0.92 - .kml tracks are read with .gpx, .tcx, and GPSData*.txt. A point is used
+#   when it has a time and a position: a gx:Track when and coord, or a Placemark TimeStamp
+#   and Point. KML coordinates are longitude, then latitude. A KML time is UTC.
 # 2026.12.26 - v. 0.91 - "Look in subdirectories too?" printed the choices once as plain lines
 #   and again in the arrow menu. The question now prints only the arrow menu, like the
 #   colors question and the report question.
@@ -199,7 +203,7 @@
 # change it). ExifTool reads the times and writes the location. The file time
 # is kept.
 #
-# A video gets the point at its start. GPX and TCX times are UTC. A GPSData*.txt
+# A video gets the point at its start. GPX, TCX, and KML times are UTC. A GPSData*.txt
 # time is the clip name in the line, plus how far the log number has moved into
 # that clip. That clock is already on the camera offset, so it is shifted the
 # same way as a camera time. A camera clock with no timezone is shifted by the
@@ -245,21 +249,24 @@ with colors on.
 
 Photos: .jpg .jpeg .heic .png
 Videos: .mp4 .mov
-Tracks: .gpx, .tcx, and GPSData*.txt in that same search, plus any --gpx you add. A .tcx
-file is a Garmin Training Center track. A GPSData*.txt file is a GPS log, such as
+Tracks: .gpx, .tcx, .kml, and GPSData*.txt in that same search, plus any --gpx you add. A .tcx
+file is a Garmin Training Center track. A .kml file is read when a point has a
+time and a position. A gx:Track stores those as when and coord. A Placemark
+with a TimeStamp and a Point is used the same way. KML coordinates are
+longitude, then latitude. A GPSData*.txt file is a GPS log, such as
 GPSData000001_20260904.txt. Each line is a log number, the letter A, a latitude,
 a longitude, and a clip name such as NO20260905-111253. The name is the start
 of that recording. The log number sits about ten hours behind that name, and
 one gap learned from the file turns it into seconds inside the clip. That
 clock is already on the camera offset, so it is shifted to UTC with the same
-offset as a camera time. A GPX or TCX time stays UTC. A 70mai file has no
+offset as a camera time. A GPX, TCX, or KML time stays UTC. A 70mai file has no
 clock inside it, so the start in its name is the time used. When its GPSData
 log has a point close enough, that log is the one offered. A directory given
 with --gpx is read with its subdirectories, and those tracks are taken from it.
 
 The time in the file is the capture time (DateTimeOriginal, then video
 CreateDate). If those are missing, the file time is used. The report names
-which clock was used. GPX and TCX times are UTC. A GPSData*.txt time is the
+which clock was used. GPX, TCX, and KML times are UTC. A GPSData*.txt time is the
 clip name plus the seconds from the log number. That clock is already on the
 camera offset, and it is shifted to UTC with that same offset. A camera time that has no timezone is shifted by --tz before it is compared. +02:00 means the camera clock is
 two hours ahead of UTC. --tz auto learns that shift from files in the same
@@ -329,7 +336,7 @@ year from the file names. [t] asks for a year or a range, such as 2026-2027,
 The first year must not be newer than the second. You are then asked whether
 to look place names up on OpenStreetMap. The default is yes. After those
 answers, the script prints how to run the same thing from the command line. Every .gpx,
-.tcx, and GPSData*.txt file is considered. When a name gives the day, as 20260920, 2026-09-20,
+.tcx, .kml, and GPSData*.txt file is considered. When a name gives the day, as 20260920, 2026-09-20,
 or 2026_09_20, smart loading uses that day and leaves out a file from another
 day. A name that starts with another year is left out too. A file with no day
 and no year in the name is still read. Dashes, underscores, and dots are the
@@ -354,7 +361,7 @@ at once, without Enter. g asks for a latitude and longitude for that file
 only, and shows the same map links as a track point. The next file can reuse
 that point with r. If OpenStreetMap cannot be reached, the coordinates are
 still written and later points are not looked up. A place you pick or type is marked MANUAL. A point from a GPX,
-TCX, or GPSData file is marked TRACK. Both are stored in GPSProcessingMethod. -y does not
+TCX, KML, or GPSData file is marked TRACK. Both are stored in GPSProcessingMethod. -y does not
 pick a place for
 you.
 
@@ -388,7 +395,7 @@ Options:
                        directory must be before it is suggested. Default 600.
   --quicktime utc|local
                        How to read a video CreateDate. Default utc.
-  --gpx FILE|DIR       More tracks: .gpx, .tcx, or GPSData*.txt. Repeat for more than one.
+  --gpx FILE|DIR       More tracks: .gpx, .tcx, .kml, or GPSData*.txt. Repeat for more than one.
                        A directory is read with its subdirectories.
   --smart              One week before the first file through one week
                        after the last. Do not ask.
@@ -411,9 +418,11 @@ Examples:
   ${script_name} -y --tz +02:00 /mnt/p/video/trip
       Subdirectories too. Write every close match. Camera clock is +02:00.
   ${script_name} --gpx /mnt/p/tracks/day.gpx --here /mnt/p/video/trip
-      Use that GPX as well as any .gpx, .tcx, or GPSData*.txt beside the videos.
+      Use that GPX as well as any .gpx, .tcx, .kml, or GPSData*.txt beside the videos.
   ${script_name} --gpx /mnt/p/tracks/ride.tcx /mnt/p/video/trip
       Use that TCX file as the track.
+  ${script_name} --gpx /mnt/p/tracks/ride.kml /mnt/p/video/trip
+      Use that KML file as the track.
   ${script_name} --days-before 3 --days-after 14 /mnt/p/video/trip
       Smart loading, 3 days before the first file and 14 days after the last.
   ${script_name} --year 2026-2027 --here /mnt/p/video/trip
@@ -1198,7 +1207,7 @@ gm_consider_file() {
         gm_add_media "$path"
       fi
       ;;
-    gpx|tcx)
+    gpx|tcx|kml)
       [[ "$kind" == gpx || "$kind" == both ]] && gm_add_gpx "$path"
       ;;
     txt)
@@ -1369,7 +1378,7 @@ gm_ask_tz() {
     return 0
   fi
   echo
-  echo "GPX and TCX times are UTC. A GPSData*.txt time is the clip name plus the log number."
+  echo "GPX, TCX, and KML times are UTC. A GPSData*.txt time is the clip name plus the log number."
   echo "That clock is already on this offset. A camera time with no timezone is shifted by it too."
   echo "Polish summer time is +02:00. Use 0 when the camera clock is already UTC."
   gm_arrow_menu 2 \
@@ -2128,18 +2137,18 @@ gm_add_conf_tracks() {
         gm_skip_name "$base" && continue
         ext="${base##*.}"
         ext="${ext,,}"
-        if [[ "$ext" == gpx || "$ext" == tcx ]]; then
+        if [[ "$ext" == gpx || "$ext" == tcx || "$ext" == kml ]]; then
           gm_add_gpx "$f" && n_here=$(( n_here + 1 ))
         elif [[ "$ext" == txt && "${base,,}" == gpsdata*.txt ]]; then
           gm_add_gpx "$f" && n_here=$(( n_here + 1 ))
         fi
       done < <(find "$path" \( -type d -name '.*' -prune \) -o -type f -print0)
       if (( TRACK_ALL )); then
-        echo "$(gm_ts) ${path}: ${n_here} .gpx/.tcx/GPSData*.txt files, including every subdirectory"
+        echo "$(gm_ts) ${path}: ${n_here} .gpx/.tcx/.kml/GPSData*.txt files, including every subdirectory"
       elif (( TRACK_SMART )); then
-        echo "$(gm_ts) ${path}: ${n_here} .gpx/.tcx/GPSData*.txt files from ${SMART_FROM} to ${SMART_TO}, plus files with no day in the name, including every subdirectory"
+        echo "$(gm_ts) ${path}: ${n_here} .gpx/.tcx/.kml/GPSData*.txt files from ${SMART_FROM} to ${SMART_TO}, plus files with no day in the name, including every subdirectory"
       else
-        echo "$(gm_ts) ${path}: ${n_here} .gpx/.tcx/GPSData*.txt files from ${TRACK_SPAN}, plus files with no year in the name, including every subdirectory"
+        echo "$(gm_ts) ${path}: ${n_here} .gpx/.tcx/.kml/GPSData*.txt files from ${TRACK_SPAN}, plus files with no year in the name, including every subdirectory"
       fi
     elif [[ -f "$path" ]]; then
       path="$(readlink -f -- "$path" 2>/dev/null || printf '%s' "$path")"

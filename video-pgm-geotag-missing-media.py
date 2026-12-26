@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# v. 20261226.142746 - read .kml tracks that have a time and a position
 # v. 20261222.155114 - suggest other geotagged files in the same directory that are close in time
 # v. 20261013.092056 - a tracks folder from the conf also reads GPSData*.txt
 # v. 20261013.090107 - a GPSData point is the clip start plus the seconds from the log number
@@ -87,6 +88,9 @@
 # v. 20261009.160131 - also read .tcx tracks; a Trackpoint with a time and a position joins the same search as GPX
 # v. 20261009.151425 - match a photo or video time to the nearest GPX point and write that location with exiftool
 
+# 2026.12.26 - v. 0.88 - .kml tracks are read with .gpx, .tcx, and GPSData*.txt. A gx:Track
+#                        when and coord, or a Placemark TimeStamp and Point, is one point.
+#                        KML coordinates are longitude, then latitude. A KML time is UTC.
 # 2026.12.22 - v. 0.87 - for a file with no track point close enough, list up to five files
 #                        in the same directory that already have a location and are within
 #                        --nearby-gap seconds (default 600), closest in time first
@@ -176,7 +180,7 @@
 # 2026.10.12 - v. 0.3 - named places from video-pgm-geotag-missing-media.conf are merged and offered for a file with no track point
 # 2026.10.09 - v. 0.2 - .tcx files (Garmin Training Center) are read with .gpx; Trackpoints without a position are left out
 # 2026.10.09 - v. 0.1 - initial release: read GPX, read file times with exiftool, report, write one location
-"""Find a GPX, TCX, or GPSData*.txt point close in time to a photo or video, for video-pgm-geotag-missing-media.sh.
+"""Find a GPX, TCX, KML, or GPSData*.txt point close in time to a photo or video, for video-pgm-geotag-missing-media.sh.
 
 Subcommands:
   scan        Read the lists, print the report, write a plan file.
@@ -733,7 +737,7 @@ def is_gpsdata_name(name):
 
 def is_track_name(name):
     base = os.path.basename(name).lower()
-    return base.endswith((".gpx", ".tcx")) or is_gpsdata_name(base)
+    return base.endswith((".gpx", ".tcx", ".kml")) or is_gpsdata_name(base)
 
 
 def finish_point(points, lat_raw, lon_raw, when, ele, path):
@@ -836,6 +840,87 @@ def load_tcx(path):
     return (points, skipped), None
 
 
+def kml_lon_lat(text, comma_tuple):
+    """KML stores longitude, then latitude. Return (lat, lon, ele) or (None, None, None).
+
+    A Point coordinate is lon,lat[,alt]. A gx:coord is lon lat [alt].
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return None, None, None
+    if comma_tuple:
+        parts = [part.strip() for part in raw.split()[0].split(",")]
+    else:
+        parts = raw.replace(",", " ").split()
+    if len(parts) < 2 or parts[0] == "" or parts[1] == "":
+        return None, None, None
+    ele = parts[2] if len(parts) > 2 and parts[2] != "" else None
+    return parts[1], parts[0], ele
+
+
+def load_kml(path):
+    """A timed KML point is a gx:Track when with a coord, or a Placemark TimeStamp with a Point."""
+    points = []
+    skipped = 0
+    handle, err = open_xml(path)
+    if err:
+        return None, err
+    try:
+        for _event, elem in ET.iterparse(handle, events=("end",)):
+            tag = local_tag(elem.tag)
+            if tag == "Track":
+                whens = []
+                coords = []
+                for child in list(elem):
+                    child_tag = local_tag(child.tag)
+                    if child_tag == "when":
+                        whens.append(child.text)
+                    elif child_tag == "coord":
+                        coords.append(child.text)
+                paired = min(len(whens), len(coords))
+                skipped += abs(len(whens) - len(coords))
+                for index in range(paired):
+                    lat_raw, lon_raw, ele = kml_lon_lat(coords[index], False)
+                    state = finish_point(points, lat_raw, lon_raw, whens[index], ele, path)
+                    if state == "skip":
+                        skipped += 1
+                elem.clear()
+                continue
+            if tag != "Placemark":
+                continue
+            has_track = False
+            when = None
+            coord_text = None
+            for node in elem.iter():
+                node_tag = local_tag(node.tag)
+                if node_tag == "Track":
+                    has_track = True
+                elif node_tag == "when" and node.text and when is None:
+                    when = node.text
+                elif node_tag == "Point" and coord_text is None:
+                    for child in list(node):
+                        if local_tag(child.tag) == "coordinates" and child.text:
+                            coord_text = child.text
+                            break
+            if has_track:
+                elem.clear()
+                continue
+            if coord_text is None and when is None:
+                elem.clear()
+                continue
+            lat_raw, lon_raw, ele = kml_lon_lat(coord_text, True)
+            state = finish_point(points, lat_raw, lon_raw, when, ele, path)
+            if state == "skip":
+                skipped += 1
+            elem.clear()
+    except ET.ParseError as exc:
+        return None, "not valid XML (%s)" % exc
+    finally:
+        handle.close()
+    points.sort(key=lambda item: item[0])
+    return (points, skipped), None
+
+
 CLIP_CLOCK = re.compile(
     r"(?:NO|EV)(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-\d{6}[A-Za-z]\.[Mm][Pp]4"
 )
@@ -918,7 +1003,7 @@ def load_gpsdata(path):
 
 
 def apply_gpsdata_offset(points, gpx_info, offset_seconds):
-    """A GPSData time has been put on the camera clock. Shift that clock to UTC. GPX and TCX stay as they are."""
+    """A GPSData time has been put on the camera clock. Shift that clock to UTC. GPX, TCX, and KML stay as they are."""
     if not offset_seconds:
         return points
     out = []
@@ -944,6 +1029,8 @@ def load_track(path):
         return load_gpsdata(path)
     if path.lower().endswith(".tcx"):
         return load_tcx(path)
+    if path.lower().endswith(".kml"):
+        return load_kml(path)
     return load_gpx(path)
 
 
@@ -952,6 +1039,8 @@ def track_label(path):
         return "GPS"
     if path.lower().endswith(".tcx"):
         return "TCX"
+    if path.lower().endswith(".kml"):
+        return "KML"
     return "GPX"
 
 
@@ -1527,7 +1616,7 @@ def chosen_under(root, paths):
 
 
 def tracks_under(root):
-    """GPX, TCX, and GPSData*.txt files in root and in every subdirectory under it."""
+    """GPX, TCX, KML, and GPSData*.txt files in root and in every subdirectory under it."""
     if os.path.isfile(root):
         name = os.path.basename(root)
         if is_track_name(name) and not skip_track_name(name):
@@ -1638,9 +1727,9 @@ def print_place_banner(paths, places, notes, errors, track_roots, gpx_paths, tra
             count = chosen_under(root, gpx_paths)
             print("  %s" % root)
             if track_span and track_span != "all":
-                print("    %s .gpx/.tcx/GPSData*.txt files from %s" % (fmt_int(count), track_span))
+                print("    %s .gpx/.tcx/.kml/GPSData*.txt files from %s" % (fmt_int(count), track_span))
             else:
-                print("    %s .gpx/.tcx/GPSData*.txt files" % fmt_int(count))
+                print("    %s .gpx/.tcx/.kml/GPSData*.txt files" % fmt_int(count))
     for note in notes:
         print("  %s" % note)
     print("")
@@ -2981,6 +3070,43 @@ def selftest():
         assert tcx_rows[0]["write"]["lat"] == 50.0
         assert tcx_rows[0]["write"]["ele"] == 200.0
 
+        kml_path = os.path.join(folder, "ride.kml")
+        with open(kml_path, "w", encoding="utf-8") as handle:
+            handle.write(
+                "<?xml version='1.0' encoding='UTF-8'?>\n"
+                "<kml xmlns='http://www.opengis.net/kml/2.2' xmlns:gx='http://www.google.com/kml/ext/2.2'>\n"
+                "<Document>\n"
+                "<Placemark><TimeStamp><when>2026-08-01T14:00:00Z</when></TimeStamp>"
+                "<Point><coordinates>19.0,50.0,200</coordinates></Point></Placemark>\n"
+                "<Placemark><Point><coordinates>19.2,50.2,210</coordinates></Point></Placemark>\n"
+                "<Placemark><gx:Track>\n"
+                "<when>2026-08-01T14:00:02Z</when><gx:coord>19.1 50.1 205</gx:coord>\n"
+                "<when>2026-08-01T14:00:03Z</when>\n"
+                "</gx:Track></Placemark>\n"
+                "</Document></kml>\n"
+            )
+        loaded, err = load_track(kml_path)
+        assert err is None
+        file_points, skipped = loaded
+        assert skipped == 2
+        assert len(file_points) == 2
+        assert file_points[0][1] == 50.0
+        assert file_points[0][2] == 19.0
+        assert file_points[0][3] == 200.0
+        assert abs(file_points[0][0] - t0) < 0.01
+        assert file_points[1][1] == 50.1
+        assert file_points[1][2] == 19.1
+        assert track_label(kml_path) == "KML"
+        kml_rows = match_files(
+            [os.path.join(folder, "from-kml.jpg")],
+            [{"SourceFile": os.path.join(folder, "from-kml.jpg"), "EXIF:DateTimeOriginal": "2026:08:01 16:00:01"}],
+            file_points, 7200, 30, False,
+        )
+        assert kml_rows[0]["status"] == "match"
+        assert kml_rows[0]["write"]["lat"] == 50.0
+        assert kml_rows[0]["write"]["lon"] == 19.0
+        assert kml_rows[0]["write"]["ele"] == 200.0
+
         near = os.path.join(folder, "near.conf")
         far_conf = os.path.join(folder, "home.conf")
         track_dir = os.path.join(folder, "tracks")
@@ -2990,6 +3116,8 @@ def selftest():
             handle.write("<gpx></gpx>\n")
         with open(os.path.join(track_dir, "skip.txt"), "w", encoding="utf-8") as handle:
             handle.write("nope\n")
+        with open(os.path.join(track_dir, "ride.kml"), "w", encoding="utf-8") as handle:
+            handle.write("<kml></kml>\n")
         with open(near, "w", encoding="utf-8") as handle:
             handle.write(
                 "[Ponice 221]\n"
@@ -3027,8 +3155,9 @@ def selftest():
         assert track_roots == [os.path.normpath(track_dir)]
         assert any("not there" in err for err in errors)
         found_tracks = tracks_under(track_dir)
-        assert len(found_tracks) == 1
-        assert found_tracks[0].endswith("day.gpx")
+        assert len(found_tracks) == 2
+        assert any(path.endswith("day.gpx") for path in found_tracks)
+        assert any(path.endswith("ride.kml") for path in found_tracks)
         gps_path = os.path.join(track_dir, "GPSData000001_20260904.txt")
         with open(gps_path, "w", encoding="utf-8") as handle:
             stamp = calendar.timegm(datetime(2026, 9, 4, 12, 0, 0).timetuple())
@@ -3067,7 +3196,7 @@ def selftest():
         with open(os.path.join(track_dir, "notes.txt"), "w", encoding="utf-8") as handle:
             handle.write("leave this out\n")
         names = sorted(os.path.basename(path) for path in tracks_under(track_dir))
-        assert names == ["GPSData000001_20260904.txt", "GPSData000002_20260905.txt", "day.gpx"]
+        assert names == ["GPSData000001_20260904.txt", "GPSData000002_20260905.txt", "day.gpx", "ride.kml"]
         clip1 = calendar.timegm(datetime(2026, 9, 5, 11, 12, 53).timetuple())
         clip2 = calendar.timegm(datetime(2026, 9, 5, 11, 13, 53).timetuple())
         gap = 35994
@@ -3086,7 +3215,7 @@ def selftest():
         assert loaded[0][0][1] == 52.199362
         assert loaded[0][1][0] == clip1 + 46
         assert loaded[0][2][0] == clip2
-        assert chosen_under(track_dir, found_tracks) == 1
+        assert chosen_under(track_dir, found_tracks) == 2
         assert chosen_under(track_dir, []) == 0
     finally:
         shutil.rmtree(folder, ignore_errors=True)
