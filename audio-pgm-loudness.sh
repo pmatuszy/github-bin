@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261226.182818 - backup conflict default moves the old backup aside and backs up the current file
 # v. 20261226.182629 - finish the normalize progress bar at 100% before printing OK
 # v. 20261226.180400 - empty-audio question offers the printed suggestions; f processes answers already given and stops asking
 # v. 20261226.160720 - yes/no questions use the arrow menu; Up/Down and the typed key both work
@@ -54,6 +55,7 @@
 # v. 20260801.144550 - normalize: map streams individually; skip MP4-unmappable timecode (tmcd) only
 # v. 20260716.163224 - versioning format v. YYYYMMDD.HH24MISS
 
+# 2026.12.26 - v. 0.5.73 - When a kept original backup is already there, the default answer moves that old backup aside under a dated name, moves the current file to the backup name, and normalizes it. y still deletes the old backup. k still keeps the old backup and normalizes in place. s still skips the file. A dated aside copy is left out of later scans.
 # 2026.12.26 - v. 0.5.72 - While a file is normalized, the progress bar stays on one line and reaches 100% before OK is printed. The next line is not drawn until that bar has finished. A later file no longer prints the GoPro two-pass note left over from an earlier GoPro MP4.
 # 2026.12.26 - v. 0.5.71 - The empty-audio question lists the suggestions printed for that file. Suggestion 1 rechecks and removes audio that is still empty. When the scan suggested a swap, the next suggestion runs audio-pgm-swap-audio.sh --order 2,1 --subtitles no. When the scan suggested a better default, the next suggestion runs --default N --subtitles no --languages all. The original is kept as the swap backup. n leaves the file. a does suggestion 1 for this file and the rest of the batch. f processes files already answered with suggestion 1, leaves this file and the files not answered yet, and stops asking. q processes those same answered files and quits. --drop-empty still removes every track that stays empty, without asking.
 # 2026.12.26 - v. 0.5.70 - Yes/no questions use the shared arrow menu. Up/Down move the highlight,
@@ -360,8 +362,10 @@ Interactive normalization prompts (per file, in batches like ffmpeg-voice.sh):
   [Y]/[n] yes/no, [d] rest of directory, [a] all remaining in batch,
   [f] finish batch (normalize selected; stop asking), [g] normalize selected and
   skip all further prompts, [q] quit.
-  Backup conflict: [y] replace old backup, [k] keep backup and normalize in
-  place, [s] skip file, [q] quit (default [s]).
+  Backup conflict: [m] move the old backup aside, back up the current file,
+  then normalize (default), [y] delete the old backup and move the current
+  file aside, [k] keep the old backup and normalize in place, [s] skip file,
+  [q] quit.
   Yes/no prompts also accept UP arrow (yes) and DOWN arrow (no); Enter uses
   the default shown in brackets.
 
@@ -1800,9 +1804,11 @@ loudness_is_media_path() {
   return 1
 }
 
-# True for an aside original: clip.mp4.original-backup.mp4 (same extension twice).
+# True for an aside original: clip.mp4.original-backup.mp4, and a dated copy
+# moved aside on a later run: clip.mp4.original-backup.YYYYMMDD-HHMMSS.mp4
+# or clip.mp4.original-backup.YYYYMMDD-HHMMSS.N.mp4.
 loudness_is_original_backup() {
-  local base="${1##*/}" ext stem inner inner_ext
+  local base="${1##*/}" ext stem inner inner_ext dated=""
   [[ "$base" == *.* ]] || return 1
   ext="${base##*.}"
   ext="${ext,,}"
@@ -1811,8 +1817,14 @@ loudness_is_original_backup() {
     loudness_is_media_path "$1"
     return
   fi
-  [[ "${stem,,}" == *.original-backup ]] || return 1
-  inner="${stem:0:${#stem}-16}"
+  if [[ "${stem,,}" =~ ^(.*)\.original-backup\.([0-9]{8}-[0-9]{6})(\.[0-9]+)?$ ]]; then
+    inner="${BASH_REMATCH[1]}"
+    dated=1
+  elif [[ "${stem,,}" == *.original-backup ]]; then
+    inner="${stem:0:${#stem}-16}"
+  else
+    return 1
+  fi
   [[ "$inner" == *.* ]] || return 1
   inner_ext="${inner##*.}"
   [[ "${inner_ext,,}" == "$ext" ]] || return 1
@@ -4055,6 +4067,57 @@ remove_old_backup_and_move_aside() {
   move_original_to_backup "$file"
 }
 
+# Dated name for an old backup that must stay: clip.mp4.original-backup.YYYYMMDD-HHMMSS.mp4
+loudness_dated_aside_backup_path() {
+  local backup="$1" dir base ext stem stamp candidate n=0
+  dir="$(dirname -- "$backup")"
+  base="$(basename -- "$backup")"
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  if [[ "$base" == *.* ]]; then
+    ext="${base##*.}"
+    stem="${base%.*}"
+    candidate="${stem}.${stamp}.${ext}"
+  else
+    candidate="${base}.${stamp}"
+  fi
+  if [[ "$dir" != . ]]; then
+    candidate="${dir}/${candidate}"
+  fi
+  while [[ -e "$candidate" ]]; do
+    n=$(( n + 1 ))
+    if [[ "$base" == *.* ]]; then
+      candidate="${stem}.${stamp}.${n}.${ext}"
+    else
+      candidate="${base}.${stamp}.${n}"
+    fi
+    if [[ "$dir" != . ]]; then
+      candidate="${dir}/${candidate}"
+    fi
+  done
+  printf '%s' "$candidate"
+}
+
+# Keep the old backup under a dated name, then back up the current file.
+move_old_backup_aside_and_backup_current() {
+  local file="$1" backup="$2" aside
+  aside="$(loudness_dated_aside_backup_path "$backup")"
+  if ! mv -- "$backup" "$aside"; then
+    echo "    ERROR: could not move old backup aside: ${backup}" >&2
+    return 1
+  fi
+  echo "    Old backup moved to: ${aside}"
+  if [[ ! -f "$file" ]]; then
+    echo "    ERROR: ${file} is missing; cannot create a new backup." >&2
+    mv -- "$aside" "$backup" 2>/dev/null || true
+    return 1
+  fi
+  if ! move_original_to_backup "$file"; then
+    mv -- "$aside" "$backup" 2>/dev/null || true
+    return 1
+  fi
+  return 0
+}
+
 # Sets result to one of: moved | inplace | skip | quit | fail
 resolve_backup_conflict() {
   local file="$1" backup="$2"
@@ -4131,10 +4194,11 @@ resolve_backup_conflict() {
 
   loudness_print_question "Backup conflict for ${file}?"
   loudness_init_colors
-  loudness_arrow_menu s \
+  loudness_arrow_menu m \
+    "m|Move the old backup aside, back up the current file, then normalize (default)" \
     "y|Remove old backup, move current file aside, then normalize (deletes previous .original-backup)" \
     "k|Keep old backup; normalize current file in place" \
-    "s|Skip this file (default)" \
+    "s|Skip this file" \
     "q|Quit"
   case "$(loudness_choice "$REPLY")" in
     q)
@@ -4151,9 +4215,15 @@ resolve_backup_conflict() {
       loudness_print_selected 'keep old backup; normalize in place'
       _result=inplace
       ;;
-    *)
+    s)
       loudness_print_selected 'skip this file (backup left unchanged)'
       _result=skip
+      ;;
+    *)
+      loudness_print_selected 'move old backup aside, back up the current file, then normalize'
+      if move_old_backup_aside_and_backup_current "$file" "$backup"; then
+        _result=moved
+      fi
       ;;
   esac
 }
