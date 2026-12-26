@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261226.175319 - install, old-file, existing-file, and write questions print their choices only in the arrow menu
 # v. 20261116.224800 - no blank line between question/prompt and arrow menu
 # v. 20261116.160000 - multi-choice prompts use shared script_arrow_menu (Up/Down)
 # v. 20261020.200000 - when nothing new to write, skip "Write 0 tracks?" and ask only about existing .gpx
@@ -8,6 +9,9 @@
 # v. 20261006.212111 - reading the videos shows a progress bar, time left and the arrival clock
 # v. 20261006.210617 - GoPro GPS metadata written as a .gpx file beside each video
 
+# 2026.12.26 - v. 0.7 - "Install them now?", the old .gpx question, the already-written question,
+#   and "Write the new tracks now?" printed the choices once as plain lines and again in the
+#   arrow menu. Each question now prints only the arrow menu.
 # 2026.10.20 - v. 0.6 - if every track already has a .gpx (0 new to write), do not ask "Write the 0 track(s)?"; explain that nothing is new and go straight to the already-written question (skip / write again)
 # 2026.10.12 - v. 0.5 - the reading line says Reading file and leaves the file name off
 # 2026.10.06 - v. 0.4 - the new .gpx gets the video's creation time and file time
@@ -166,38 +170,6 @@ gg_file_bytes() {
   printf '%s\n' "$n"
 }
 
-gg_k() {
-  if [[ "$1" == "$2" ]]; then
-    printf '%s' "${1^^}"
-  else
-    printf '%s' "$1"
-  fi
-}
-
-gg_keys() {
-  local def="$1" k out=""
-  shift
-  for k in "$@"; do
-    out+="${out:+/}$(gg_k "$k" "$def")"
-  done
-  printf '%s' "$out"
-}
-
-gg_cur_mark() {
-  [[ "$1" == "$2" ]] && printf ' (current, default)'
-  return 0
-}
-
-gg_read_key() {
-  local prompt="$1" default_key="${2:-}" answer="" discard
-  printf '%s' "$prompt"
-  while IFS= read -r -t 0.02 -n 1 discard; do :; done
-  read -r -n 1 answer || answer=""
-  echo
-  answer="${answer,,}"
-  REPLY="${answer:-$default_key}"
-}
-
 gg_quit() {
   echo "$(gg_ts) Quit. Nothing more was written."
   STOPPED=yes
@@ -319,12 +291,9 @@ gg_check_prereqs() {
     exit 1
   fi
   echo
-  printf '%sInstall them now? [Y/n/q]%s\n' "$C_B" "$C_0"
-  echo "  [Y] Yes, install with the command above, then continue (default)"
-  echo "  [n] No, stop here"
-  echo "  [q] Quit the script"
+  printf '%sInstall them now?%s\n' "$C_B" "$C_0"
   gg_arrow_menu y \
-    "y|Yes, install and continue (default)" \
+    "y|Yes, install with the command above, then continue (default)" \
     "n|No — stop here" \
     "q|Quit"
   REPLY="$(gg_choice "$REPLY")"
@@ -564,14 +533,10 @@ gg_prompt_old() {
   OLD_ASKED=1
   [[ "$OLD_MODE" == delete ]] && key=d
   echo
-  echo "What should happen to the old .gpx when the new one is written? [$(gg_keys "$key" k d q)]"
+  echo "What should happen to the old .gpx when the new one is written?"
   echo "  The new file is written beside it first. The old file is only touched after that succeeds."
-  echo "  [$(gg_k k "$key")] Keep it, renamed with the date and time it was made$(gg_cur_mark k "$key")"
-  echo "      For example ..._old-20261006_210000.gpx beside the new file."
-  echo "  [$(gg_k d "$key")] Delete it$(gg_cur_mark d "$key")"
-  echo "  [q] Quit the script, write nothing more"
   gg_arrow_menu "$key" \
-    "k|Keep it, renamed with the date and time" \
+    "k|Keep it, renamed with the date and time it was made (for example ..._old-20261006_210000.gpx)" \
     "d|Delete it" \
     "q|Quit"
   REPLY="$(gg_choice "$REPLY")"
@@ -590,14 +555,10 @@ gg_prompt_existing() {
   done
   (( skip == 0 )) && return 0
   echo
-  printf '%s%d video(s) already have a .gpx. What should happen to them? [S/r/q]%s\n' "$C_B" "$skip" "$C_0"
-  echo "  [S] Skip them, keep the old files as they are (default)"
-  echo "  [r] Write them again too"
-  echo "      What happens to each old file is asked next."
-  echo "  [q] Quit the script, write nothing"
+  printf '%s%d video(s) already have a .gpx. What should happen to them?%s\n' "$C_B" "$skip" "$C_0"
   gg_arrow_menu s \
-    "s|Skip them (default)" \
-    "r|Write them again too" \
+    "s|Skip them, keep the old files as they are (default)" \
+    "r|Write them again too — what happens to each old file is asked next" \
     "q|Quit"
   REPLY="$(gg_choice "$REPLY")"
   case "$REPLY" in
@@ -632,14 +593,11 @@ gg_prompt_plan() {
   fi
 
   echo
-  printf '%sWrite the new tracks now? [Y/n/q]%s\n' "$C_B" "$C_0"
-  echo "  [Y] Write the ${TO_WRITE} new track(s) listed above (default)"
-  (( EXISTING > 0 && ! REDO )) && echo "      After that you are asked about the ${EXISTING} .gpx file(s) that are already there."
-  echo "  [n] No, write nothing (also leave existing .gpx files alone)"
-  echo "  [q] Quit the script"
+  printf '%sWrite the new tracks now?%s\n' "$C_B" "$C_0"
+  (( EXISTING > 0 && ! REDO )) && echo "  After that you are asked about the ${EXISTING} .gpx file(s) that are already there."
   gg_arrow_menu y \
-    "y|Write ${TO_WRITE} new track(s) (default)" \
-    "n|No — write nothing" \
+    "y|Write the ${TO_WRITE} new track(s) listed above (default)" \
+    "n|No — write nothing, and leave existing .gpx files alone" \
     "q|Quit"
   REPLY="$(gg_choice "$REPLY")"
   case "$REPLY" in
