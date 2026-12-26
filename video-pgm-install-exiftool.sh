@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
+# v. 20261226.160720 - install, reinstall, and update questions use the arrow menu
 # v. 20261120.084500 - run_exiftool via "$SCRIPT_ENV_BIN" (/bin/env, else /usr/bin/env, else type -P env)
 # v. 20261117.091500 - run_exiftool: always /bin/env (never bare env)
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260805.091802 - install/reinstall prompts: show [q] quit in [y/N/q] and [Y/n/q]
 
+# 2026.12.26 - v. 1.11 - install, reinstall, and update questions use the shared arrow menu.
+#   Up/Down move, Enter or Space accepts, and the listed key still answers at once.
 # 2026.11.17 - v. 1.10 - run_exiftool always uses /bin/env (PGM interactive shells define an
 #   env function; do not probe type -t / fall back to bare env).
 # 2026.08.05 - v. 1.9 - install/reinstall/update prompts: print [q] quit option; handle q/Q explicitly
@@ -244,7 +247,17 @@ prompt_install_if_missing() {
         echo "Non-interactive session — not installing (default [N])."
         exit 0
     fi
-    exiftool_read_key "Install ExifTool now? [y/N/q]: " n "${INSTALL_EXIFTOOL_READ_TIMEOUT}"
+    echo "Install ExifTool now?"
+    if declare -F script_arrow_menu >/dev/null 2>&1; then
+        SCRIPT_ARROW_MENU_TIMEOUT="${INSTALL_EXIFTOOL_READ_TIMEOUT}"
+        script_arrow_menu n \
+            "y|Yes, install" \
+            "n|No (default)" \
+            "q|Quit"
+        unset SCRIPT_ARROW_MENU_TIMEOUT
+    else
+        exiftool_read_key "Install ExifTool now? [y/N/q]: " n "${INSTALL_EXIFTOOL_READ_TIMEOUT}"
+    fi
     case "${REPLY}" in
         y|Y) echo "Proceeding with install..." ;;
         q|Q) echo "Quitting — no changes made."; exit 0 ;;
@@ -278,13 +291,32 @@ prompt_if_already_installed() {
 
     if [[ -n "${installed}" && "${installed}" == "${latest}" ]]; then
         echo "You already have the latest version."
-        echo -n "Reinstall it anyway? [y/N/q] "
+        echo "Reinstall it anyway?"
+        if declare -F script_arrow_menu >/dev/null 2>&1 && [[ -t 0 ]]; then
+            script_arrow_menu n \
+                "y|Yes, reinstall" \
+                "n|No (default)" \
+                "q|Quit"
+            reply="${REPLY}"
+        else
+            echo -n "Reinstall it anyway? [y/N/q] "
+            read -r -n 1 reply || reply=""
+            echo
+        fi
     else
-        echo -n "Update/install version ${latest} now? [Y/n/q] "
+        echo "Update/install version ${latest} now?"
+        if declare -F script_arrow_menu >/dev/null 2>&1 && [[ -t 0 ]]; then
+            script_arrow_menu y \
+                "y|Yes, update (default)" \
+                "n|No" \
+                "q|Quit"
+            reply="${REPLY}"
+        else
+            echo -n "Update/install version ${latest} now? [Y/n/q] "
+            read -r -n 1 reply || reply=""
+            echo
+        fi
     fi
-
-    read -r -n 1 reply || reply=""
-    echo
 
     if [[ -n "${installed}" && "${installed}" == "${latest}" ]]; then
         case "${reply}" in

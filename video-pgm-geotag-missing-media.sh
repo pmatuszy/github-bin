@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261226.160720 - write, track, place, and quit questions use the arrow menu; backup choices are not printed twice
 # v. 20261226.145338 - smart loading reads the times inside a track whose name has no date
 # v. 20261226.142746 - read .kml tracks that have a time and a position
 # v. 20261226.141439 - the subdirectory question prints its choices only in the arrow menu
@@ -95,6 +96,9 @@
 # v. 20261009.160131 - also read .tcx tracks; a Trackpoint with a time and a position is used like a GPX point
 # v. 20261009.151425 - report which photos and videos have no location, and write one from the nearest GPX point
 
+# 2026.12.26 - v. 0.94 - "Write this location?", "Which track?", "Place for ...?", and "Quit now?"
+#   use the arrow menu. Up/Down and the listed key both work. The backup question prints
+#   its choices only in the arrow menu. [M] and [m] stay different answers.
 # 2026.12.26 - v. 0.93 - smart loading opens a track whose name has no day and no year, and keeps
 #   it when a time inside falls in the smart window. A file with no usable time is still read.
 #   A name that already gives the day is still judged by that name.
@@ -617,150 +621,146 @@ gm_unix_path() {
   printf '%s\n' "$p"
 }
 
-gm_take_place_number() {
-  local num="$1" count="$2" next="" by_enter=0
-  while [[ "$num" =~ ^[0-9]+$ ]] && (( 10#$num > 0 && 10#$num * 10 <= count )); do
-    IFS= read -r -n 1 next || next=""
-    if [[ -z "$next" || "$next" == $'\n' || "$next" == ' ' ]]; then
-      by_enter=1
-      if [[ "$next" == ' ' ]]; then
-        echo
-      fi
-      break
-    fi
-    if [[ "$next" == $'\e' ]]; then
-      gm_swallow_escape
-      echo
-      echo "That is not a choice."
-      return 1
-    fi
-    if [[ ! "$next" =~ [0-9] ]]; then
-      echo
-      echo "That is not a choice."
-      return 1
-    fi
-    num="${num}${next}"
+# Place menu used when the loaded header still treats M and m as the same key.
+# Up/Down move, Enter or Space accepts, and a listed key accepts at once.
+gm_place_menu_compat() {
+  local def_key="${1:-s}"
+  shift
+  local -a keys=() labels=()
+  local item i n idx=0 byte="" c2="" c3="" typed="" saved=""
+  local old_idx key_disp
+  for item in "$@"; do
+    keys+=("${item%%|*}")
+    labels+=("${item#*|}")
   done
-  if (( ! by_enter )); then
-    echo
-  fi
-  REPLY="$num"
-  return 0
-}
-
-gm_read_place_choice() {
-  local prompt="$1" first="" discard next="" nearby_num=""
-  while true; do
-  printf '%s' "$prompt"
-  while IFS= read -r -t 0.02 -n 1 discard; do :; done
-  IFS= read -r -n 1 first || first=""
-  if [[ "$first" == $'\e' ]]; then
-    gm_swallow_escape
-    echo
-    echo "That is not a choice."
-    continue
-  fi
-  if [[ "$first" =~ [0-9] ]]; then
-    gm_take_place_number "$first" "${#PLACE_LABEL[@]}" || continue
-    return 0
-  fi
-  if [[ "$first" == M ]]; then
-    echo
-    printf '  [M] Show Google Maps links for these nearby files\n'
-    REPLY=M
-    return 0
-  fi
-  if [[ "$first" == p || "$first" == P ]]; then
-    nearby_num=""
-    while IFS= read -r -t 0.9 -n 1 next; do
-      if [[ "$next" == $'\n' || "$next" == ' ' || -z "$next" ]]; then
-        break
-      fi
-      if [[ "$next" =~ [0-9] ]]; then
-        nearby_num="${nearby_num}${next}"
-        if (( 10#$nearby_num * 10 > ${GM_NEARBY_CHOICE_COUNT:-0} )); then
-          break
-        fi
-        continue
-      fi
+  n=${#keys[@]}
+  (( n > 0 )) || { REPLY="$def_key"; return 1; }
+  for (( i = 0; i < n; i++ )); do
+    if [[ "${keys[i]}" == "$def_key" || "${keys[i],,}" == "${def_key,,}" ]]; then
+      idx=$i
       break
+    fi
+  done
+  if [[ ! -t 0 || ! -t 1 ]]; then
+    for (( i = 0; i < n; i++ )); do
+      printf '  [%s] %s\n' "${keys[i]}" "${labels[i]}"
     done
+    printf 'Choice: '
+    IFS= read -r -n 1 byte || byte=""
     echo
-    if [[ -z "$nearby_num" ]]; then
-      printf '  [p] That is not a choice.\n'
-      REPLY=""
+    if [[ -z "$byte" ]]; then
+      REPLY="${keys[idx]}"
       return 0
     fi
-    printf '  [p%s] Use the location from a nearby file\n' "$nearby_num"
-    REPLY="p${nearby_num}"
+    for (( i = 0; i < n; i++ )); do
+      if [[ "${keys[i]}" == "$byte" ]]; then
+        REPLY="${keys[i]}"
+        return 0
+      fi
+    done
+    REPLY="$byte"
     return 0
   fi
-  break
-  done
-  first="${first,,}"
-  if [[ "$first" == q ]]; then
-    echo
-    printf '  [q] Quit now, without Enter\n'
-    REPLY=q
-    return 0
-  fi
-  if [[ -z "$first" || "$first" == $'\n' || "$first" == ' ' ]]; then
-    if [[ "$first" == ' ' ]]; then
-      echo
-    fi
-    printf '  [S] Skip this file\n'
-    REPLY=s
-    return 0
-  fi
-  if [[ "$first" == s ]]; then
-    echo
-    printf '  [S] Skip this file\n'
-    REPLY=s
-    return 0
-  fi
-  if [[ "$first" == r ]]; then
-    echo
-    if [[ -n "$GM_LAST_LAT" && -n "$GM_LAST_LON" ]]; then
-      printf '  [r] %s\n' "$(gm_reuse_text)"
+  saved="$(stty -g 2>/dev/null || true)"
+  stty -echo -icanon min 1 time 0 2>/dev/null || true
+  gm_place_menu_compat_draw() {
+    local j
+    for (( j = 0; j < n; j++ )); do
+      key_disp="${keys[j]}"
+      if (( j == idx )); then
+        printf ' > [%s] %s\n' "$key_disp" "${labels[j]}"
+      else
+        printf '   [%s] %s\n' "$key_disp" "${labels[j]}"
+      fi
+    done
+    printf 'Up/Down move, Enter selects, or type the key.\n'
+  }
+  gm_place_menu_compat_draw
+  while true; do
+    byte=""
+    if [[ -n "$typed" ]]; then
+      IFS= read -r -t 0.9 -n 1 byte || byte=""
+      if [[ -z "$byte" ]]; then
+        for (( i = 0; i < n; i++ )); do
+          if [[ "${keys[i]}" == "$typed" || "${keys[i],,}" == "${typed,,}" ]]; then
+            idx=$i
+            REPLY="${keys[i]}"
+            break 2
+          fi
+        done
+        typed=""
+        continue
+      fi
     else
-      printf '  [r] Reuse the previous latitude and longitude\n'
+      IFS= read -r -n 1 byte || byte=""
     fi
-    REPLY=r
-    return 0
-  fi
-  if [[ "$first" == g ]]; then
-    echo
-    printf '  [g] Type a latitude, longitude for this file\n'
-    REPLY=g
-    return 0
-  fi
-  if [[ "$first" == w ]]; then
-    echo
-    printf '  [w] Use the nearest track point\n'
-    REPLY=w
-    return 0
-  fi
-  if [[ "$first" == m ]]; then
-    echo
-    printf '  [m] Show map links for the nearest track point\n'
-    REPLY=m
-    return 0
-  fi
-  if [[ "$first" == f ]]; then
-    echo
-    printf '  [f] Finish. Write only the files already accepted\n'
-    REPLY=f
-    return 0
-  fi
-  if [[ "$first" == b ]]; then
-    echo
-    printf '  [b] Undo the last answer and back to the previous file\n'
-    REPLY=b
-    return 0
-  fi
-  echo
-  REPLY="$first"
+    if [[ "$byte" == $'\033' ]]; then
+      typed=""
+      c2=""
+      c3=""
+      IFS= read -r -t 0.05 -n 1 c2 || c2=""
+      if [[ "$c2" == '[' || "$c2" == 'O' ]]; then
+        IFS= read -r -t 0.05 -n 1 c3 || c3=""
+        old_idx=$idx
+        case "$c3" in
+          A) (( idx > 0 )) && idx=$((idx - 1)) ;;
+          B) (( idx < n - 1 )) && idx=$((idx + 1)) ;;
+        esac
+        if (( idx != old_idx )); then
+          echo
+          gm_place_menu_compat_draw
+        fi
+      fi
+      continue
+    fi
+    if [[ -z "$byte" || "$byte" == $'\n' || "$byte" == $'\r' || "$byte" == ' ' ]]; then
+      REPLY="${keys[idx]}"
+      break
+    fi
+    typed+="$byte"
+    local exact=0 longer=0 match_i=-1
+    for (( i = 0; i < n; i++ )); do
+      if [[ "${keys[i]}" == "$typed" ]]; then
+        exact=1
+        match_i=$i
+      elif [[ "${keys[i]}" == "$typed"* ]]; then
+        longer=1
+      fi
+    done
+    if (( ! exact )); then
+      for (( i = 0; i < n; i++ )); do
+        if [[ "${keys[i],,}" == "${typed,,}" ]]; then
+          exact=1
+          match_i=$i
+          break
+        elif [[ "${keys[i],,}" == "${typed,,}"* ]]; then
+          longer=1
+        fi
+      done
+    fi
+    if (( exact && ! longer && match_i >= 0 )); then
+      idx=$match_i
+      REPLY="${keys[idx]}"
+      break
+    fi
+    if (( exact || longer )); then
+      continue
+    fi
+    typed=""
+  done
+  [[ -n "$saved" ]] && stty "$saved" 2>/dev/null || true
+  unset -f gm_place_menu_compat_draw
+  printf '\n'
 }
+
+gm_place_menu() {
+  if declare -F script_arrow_menu_reply_idx >/dev/null 2>&1; then
+    gm_arrow_menu "$@"
+    return $?
+  fi
+  gm_place_menu_compat "$@"
+}
+
 
 gm_ask_internet() {
   local reply
@@ -963,99 +963,9 @@ gm_flush_track_places() {
   done
 }
 
-gm_swallow_escape() {
-  local next=""
-  IFS= read -r -t 0.05 -n 1 next || return 0
-  if [[ "$next" == "[" ]]; then
-    while IFS= read -r -t 0.05 -n 1 next; do
-      [[ "$next" =~ [A-Za-z~] ]] && return 0
-    done
-  elif [[ "$next" == "O" ]]; then
-    IFS= read -r -t 0.05 -n 1 next || true
-  fi
-}
 
-gm_read_key() {
-  local prompt="$1" default_key="${2:-}" chosen="${3:-}" answer="" discard
-  while true; do
-    printf '%s' "$prompt"
-    while IFS= read -r -t 0.02 -n 1 discard; do :; done
-    IFS= read -r -n 1 answer || answer=""
-    if [[ "$answer" == $'\e' ]]; then
-      gm_swallow_escape
-      echo
-      echo "That is not a choice."
-      continue
-    fi
-    break
-  done
-  answer="${answer,,}"
-  if [[ "$answer" == ' ' ]]; then
-    echo
-    answer=""
-  fi
-  if [[ -z "$answer" && -n "$chosen" ]]; then
-    printf '  [%s] %s\n' "${default_key^^}" "$chosen"
-  else
-    echo
-  fi
-  REPLY="${answer:-$default_key}"
-}
 
-gm_read_track_choice() {
-  local prompt="$1" default_key="${2:-}" chosen="${3:-}" first="" discard
-  while true; do
-    printf '%s' "$prompt"
-    while IFS= read -r -t 0.02 -n 1 discard; do :; done
-    IFS= read -r -n 1 first || first=""
-    if [[ "$first" == $'\e' ]]; then
-      gm_swallow_escape
-      echo
-      echo "That is not a choice."
-      continue
-    fi
-    if [[ -z "$first" || "$first" == $'\n' || "$first" == ' ' ]]; then
-      if [[ "$first" == ' ' ]]; then
-        echo
-      fi
-      printf '  [%s] %s\n' "${default_key^^}" "$chosen"
-      REPLY="$default_key"
-      return 0
-    fi
-    if [[ "$first" =~ [0-9] ]]; then
-      gm_take_place_number "$first" "${#PLACE_LABEL[@]}" || continue
-      return 0
-    fi
-    echo
-    REPLY="${first,,}"
-    return 0
-  done
-}
 
-gm_track_prompt() {
-  local has_back="$1" n count
-  local -a keys=()
-  count=${#PLACE_LABEL[@]}
-  if (( count == 1 )); then
-    keys+=(1)
-  elif (( count > 1 && count <= 6 )); then
-    for (( n = 1; n <= count; n++ )); do
-      keys+=("$n")
-    done
-  elif (( count > 6 )); then
-    keys+=("1-${count}")
-  fi
-  keys+=(Y n a)
-  if [[ "$has_back" == yes ]]; then
-    keys+=(b)
-  fi
-  if [[ "$2" == yes ]]; then
-    keys+=(t)
-  fi
-  keys+=(f q)
-  local IFS=/
-  printf '[%s]' "${keys[*]}"
-}
 
 gm_note_track_place() {
   TRACK_MANUAL_PATH+=("$1")
@@ -1106,10 +1016,11 @@ gm_ask_quit_or_keep() {
   else
     echo "$(gm_fmt_int "$n") files are already accepted."
   fi
-  echo "  [Q] Quit, and write nothing (default)"
-  echo "  [w] Update the files already accepted"
-  gm_read_key "Quit now? [Q/w]: " q "Quit, and write nothing"
-  reply="$REPLY"
+  echo "Quit now?"
+  gm_arrow_menu q \
+    "q|Quit, and write nothing (default)" \
+    "w|Update the files already accepted"
+  reply="$(gm_choice "$REPLY")"
   case "$reply" in
     q) gm_quit ;;
     w) GM_STOP_ASKING=1; return 0 ;;
@@ -2366,47 +2277,24 @@ gm_print_track_alts() {
 }
 
 gm_ask_which_track() {
-  local count="$1" first reply prompt n discard
-  local -a keys=()
-  if (( count <= 6 )); then
-    for (( n = 1; n <= count; n++ )); do
-      keys+=("$n")
-    done
-  else
-    keys+=("1-${count}")
-  fi
-  prompt="$(IFS=/; printf '%s' "${keys[*]}")"
-  while true; do
-    printf 'Which track? [%s]: ' "$prompt"
-    while IFS= read -r -t 0.02 -n 1 discard; do :; done
-    IFS= read -r -n 1 first || first=""
-    if [[ "$first" == $'\e' ]]; then
-      gm_swallow_escape
-      echo
-      echo "That is not a choice."
-      continue
+  local count="$1" start="${2:-0}" n reply note idx
+  local -a opts=()
+  for (( n = 0; n < count; n++ )); do
+    idx=$(( start + n ))
+    note=""
+    if (( n == 0 )); then
+      note=" (closest, default)"
     fi
-    if [[ -z "$first" || "$first" == $'\n' || "$first" == ' ' ]]; then
-      if [[ "$first" == ' ' ]]; then
-        echo
-      fi
-      printf '  [1] the closest\n'
-      REPLY=0
-      return 0
-    fi
-    if [[ "$first" =~ [0-9] ]]; then
-      gm_take_place_number "$first" "$count" || continue
-      reply="$REPLY"
-      if [[ "$reply" =~ ^[0-9]+$ ]] && (( 10#$reply >= 1 && 10#$reply <= count )); then
-        REPLY=$(( 10#$reply - 1 ))
-        return 0
-      fi
-      echo "That is not a choice."
-      continue
-    fi
-    echo
-    echo "That is not a choice."
+    opts+=("$(( n + 1 ))|${ALT_TRACK[$idx]:-track $(( n + 1 ))}${note}")
   done
+  echo "Which track?"
+  gm_arrow_menu 1 "${opts[@]}"
+  reply="$(gm_choice "$REPLY")"
+  if [[ "$reply" =~ ^[0-9]+$ ]] && (( 10#$reply >= 1 && 10#$reply <= count )); then
+    REPLY=$(( 10#$reply - 1 ))
+    return 0
+  fi
+  REPLY=0
 }
 
 gm_undo_track_answer() {
@@ -2572,54 +2460,28 @@ gm_ask_track_writes() {
       ask_prompt="Write [1] ${closest_name}, the closest track?"
     fi
     echo
-    echo "  [Y] ${y_label} (default)"
-    echo "  [n] Skip this file"
-    echo "  [a] ${a_label}"
-    if (( i > 0 )); then
-      echo "  [b] Undo the last answer and back to the previous file"
-    fi
-    if (( alt_n > 1 )); then
-      echo "  [t] Choose which track file"
-    fi
-    echo "  [f] Finish. Write only the files already accepted"
-    echo "  [q] Quit, and write nothing"
-    if (( i > 0 )); then
-      has_back=yes
-    else
-      has_back=no
-    fi
-    if (( alt_n > 1 )); then
-      prompt="$(gm_track_prompt "$has_back" yes)"
-    else
-      prompt="$(gm_track_prompt "$has_back" no)"
-    fi
-    while true; do
-      gm_read_track_choice "${ask_prompt} [${shown}/${total}] ${prompt}: " y "$y_label"
-      reply="$REPLY"
-      if [[ "$reply" =~ ^[0-9]+$ ]]; then
-        if (( ${#PLACE_LABEL[@]} > 0 && 10#$reply >= 1 && 10#$reply <= ${#PLACE_LABEL[@]} )); then
-          break
-        fi
-        echo "That is not a choice."
-        continue
-      fi
-      case "$reply" in
-        y|n|a|f|q) break ;;
-        t)
-          if (( alt_n > 1 )); then
-            break
-          fi
-          echo "That is not a choice."
-          ;;
-        b)
-          if (( i > 0 )); then
-            break
-          fi
-          echo "That is not a choice."
-          ;;
-        *) echo "That is not a choice." ;;
-      esac
+    echo "${ask_prompt} [${shown}/${total}]"
+    local -a write_opts=()
+    for n in "${!PLACE_LABEL[@]}"; do
+      write_opts+=("$(( n + 1 ))|Use ${PLACE_LABEL[$n]}")
     done
+    write_opts+=(
+      "y|${y_label} (default)"
+      "n|Skip this file"
+      "a|${a_label}"
+    )
+    if (( i > 0 )); then
+      write_opts+=("b|Undo the last answer and back to the previous file")
+    fi
+    if (( alt_n > 1 )); then
+      write_opts+=("t|Choose which track file")
+    fi
+    write_opts+=(
+      "f|Finish. Write only the files already accepted"
+      "q|Quit, and write nothing"
+    )
+    gm_arrow_menu y "${write_opts[@]}"
+    reply="$(gm_choice "$REPLY")"
     if [[ "$reply" =~ ^[0-9]+$ ]]; then
       picked=$(( 10#$reply - 1 ))
       gm_print_place_line "$(( 10#$reply ))" "${PLACE_LABEL[$picked]}" "$(gm_blue "${PLACE_LAT[$picked]}, ${PLACE_LON[$picked]}")"
@@ -2632,7 +2494,7 @@ gm_ask_track_writes() {
       y) gm_note_write "${WRITE_PATH[$i]}" "$desc" ;;
       t)
         printf '  [t] Choose which track file\n'
-        gm_ask_which_track "$alt_n"
+        gm_ask_which_track "$alt_n" "${WRITE_ALT_START[$i]}"
         pick_i="$REPLY"
         alt_i=$(( ${WRITE_ALT_START[$i]} + pick_i ))
         printf '  [%d] %s  time difference %s  %s\n' "$(( pick_i + 1 ))" "$(gm_green "${ALT_TRACK[$alt_i]}")" "${ALT_GAP[$alt_i]}" "$(gm_blue "${ALT_LAT[$alt_i]}, ${ALT_LON[$alt_i]}")"
@@ -2773,8 +2635,6 @@ gm_ask_backup() {
   fi
   echo
   echo "A backup keeps the old file under a new name."
-  echo "  [N] No backup (default)"
-  echo "  [b] Yes, files will be stored with the current date and time"
   if (( VERBOSE && ${#paths[@]} )); then
     for path in "${paths[@]}"; do
       echo "      $(gm_backup_stored_name "$path" "$stamp")"
@@ -2845,40 +2705,6 @@ gm_print_place_line() {
   printf '  [%*d] [%s]%*s%s\n' "$PLACE_NUM_W" "$num" "$label" "$pad" "" "$coord"
 }
 
-gm_place_keys() {
-  local has_near="$1" n count nearby_count="${3:-0}"
-  local -a keys=()
-  count=${#PLACE_LABEL[@]}
-  if (( count == 1 )); then
-    keys+=(1)
-  elif (( count > 1 && count <= 6 )); then
-    for (( n = 1; n <= count; n++ )); do
-      keys+=("$n")
-    done
-  elif (( count > 6 )); then
-    keys+=("1-${count}")
-  fi
-  if [[ -n "$GM_LAST_LAT" && -n "$GM_LAST_LON" ]]; then
-    keys+=(r)
-  fi
-  if [[ "$2" == yes ]]; then
-    keys+=(b)
-  fi
-  if (( nearby_count == 1 )); then
-    keys+=(p1)
-  elif (( nearby_count > 1 )); then
-    keys+=("p1-p${nearby_count}")
-  fi
-  if (( nearby_count > 0 )); then
-    keys+=(M)
-  fi
-  if [[ "$has_near" == yes ]]; then
-    keys+=(w m)
-  fi
-  keys+=(g S f q)
-  local IFS=/
-  printf '[%s]' "${keys[*]}"
-}
 
 gm_show_nearest() {
   local lat="$1" lon="$2" ele="$3" phrase="$4" track="$5" loc
@@ -2973,34 +2799,39 @@ gm_choose_places() {
     for n in "${!PLACE_LABEL[@]}"; do
       gm_print_place_line "$(( n + 1 ))" "${PLACE_LABEL[$n]}" "$(gm_blue "${PLACE_LAT[$n]}, ${PLACE_LON[$n]}")"
     done
-    if (( nearby_count > 0 )); then
-      for (( n = 0; n < nearby_count; n++ )); do
-        nearby_idx=$(( nearby_start + n ))
-        echo "  [p$(( n + 1 ))] Use the location from ${NEARBY_NAME[$nearby_idx]}"
-      done
-      echo "  [M] Show Google Maps links for these nearby files"
-    fi
-    if [[ -n "$GM_LAST_LAT" && -n "$GM_LAST_LON" ]]; then
-      echo "  [r] $(gm_reuse_text)"
-    fi
-    if (( i > 0 )); then
-      echo "  [b] Undo the last answer and back to the previous file"
-    fi
-    if [[ "$has_near" == yes ]]; then
-      echo "  [w] Use the nearest track point, ${near_phrase}"
-      echo "  [m] Show map links for the nearest track point"
-    fi
-    echo "  [g] Type a latitude, longitude for this file"
-    echo "  [S] Skip this file (default)"
-    echo "  [f] Finish. Write only the files already accepted"
-    echo "  [q] Quit now, without Enter"
-    if (( i > 0 )); then
-      place_prompt="$(gm_place_keys "$has_near" yes "$nearby_count")"
-    else
-      place_prompt="$(gm_place_keys "$has_near" no "$nearby_count")"
-    fi
     while true; do
-      gm_read_place_choice "Place for $(gm_green "${CHOOSE_SHOW[$i]}")? ${place_prompt}: "
+      echo
+      echo "Place for $(gm_green "${CHOOSE_SHOW[$i]}")?"
+      local -a place_opts=()
+      for n in "${!PLACE_LABEL[@]}"; do
+        place_opts+=("$(( n + 1 ))|Use ${PLACE_LABEL[$n]}")
+      done
+      if (( nearby_count > 0 )); then
+        for (( n = 0; n < nearby_count; n++ )); do
+          nearby_idx=$(( nearby_start + n ))
+          place_opts+=("p$(( n + 1 ))|Use the location from ${NEARBY_NAME[$nearby_idx]}")
+        done
+        place_opts+=("M|Show Google Maps links for these nearby files")
+      fi
+      if [[ -n "$GM_LAST_LAT" && -n "$GM_LAST_LON" ]]; then
+        place_opts+=("r|$(gm_reuse_text)")
+      fi
+      if (( i > 0 )); then
+        place_opts+=("b|Undo the last answer and back to the previous file")
+      fi
+      if [[ "$has_near" == yes ]]; then
+        place_opts+=(
+          "w|Use the nearest track point, ${near_phrase}"
+          "m|Show map links for the nearest track point"
+        )
+      fi
+      place_opts+=(
+        "g|Type a latitude, longitude for this file"
+        "s|Skip this file (default)"
+        "f|Finish. Write only the files already accepted"
+        "q|Quit now"
+      )
+      gm_place_menu s "${place_opts[@]}"
       reply="$REPLY"
       if [[ -z "$reply" ]]; then
         continue

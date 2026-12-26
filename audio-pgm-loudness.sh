@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261226.160720 - yes/no questions use the arrow menu; Up/Down and the typed key both work
 # v. 20261222.162357 - always keep a backup while normalizing; remove a temporary backup after the result is checked and accepted
 # v. 20261220.075619 - empty-audio questions list every answer; f processes files already answered yes
 # v. 20261220.073932 - ask about empty audio tracks file by file, in batches, and reprint that file's scan box
@@ -51,6 +52,8 @@
 # v. 20260801.144550 - normalize: map streams individually; skip MP4-unmappable timecode (tmcd) only
 # v. 20260716.163224 - versioning format v. YYYYMMDD.HH24MISS
 
+# 2026.12.26 - v. 0.5.70 - Yes/no questions use the shared arrow menu. Up/Down move the highlight,
+#   Enter or Space accepts, and y, n, or q still answers at once. A read timeout still takes the default.
 # 2026.12.22 - v. 0.5.69 - Before normalizing, always move the original aside so it can be restored. If originals are not kept with --save-original, that copy is temporary: name.ext.loudness-temp-backup.PID.ext. It is removed after the normalized result has been measured and accepted. A result that is quieter than the original, or that cannot be measured, is restored from the backup. A failed or interrupted normalization is restored too. If a quieter result cannot be restored, the file is counted as failed. Backups kept with --save-original stay after a successful normalization.
 # 2026.12.20 - v. 0.5.68 - Each empty-audio question lists every answer on its own line. Y rechecks this file and removes audio that is still empty. n leaves the file. a does the same as Y for this file and the rest of the batch. f rechecks and removes files already answered yes in this batch, then asks the current file again. q stops after rechecking files already answered yes. --drop-empty still removes every track that stays empty, without asking. --scan-only only prints the suggestion. A non-interactive run without --drop-empty leaves empty tracks in place.
 # 2026.12.20 - v. 0.5.67 - After the scan, an interactive run asks about empty audio one file at a time, in the same batches as normalization. Each question reprints that file's scan block. Y rechecks that file and removes tracks that are still empty. n leaves the file. a does the same as Y for this file and the rest of the batch. q stops; files already accepted in the batch are still rechecked. --drop-empty still removes every track that stays empty, without asking. --scan-only only prints the suggestion. A non-interactive run without --drop-empty leaves empty tracks in place.
@@ -1128,10 +1131,38 @@ loudness_read_key() {
 
 loudness_read_yn_key() {
   local prompt="$1" default="${2:-N}" timeout="${3:-$LOUDNESS_READ_TIMEOUT}"
-  local display_prompt answer=""
+  local display_prompt answer="" question def_key
 
   if ! loudness_is_interactive; then
     REPLY="$default"
+    return 0
+  fi
+
+  if declare -F script_arrow_menu >/dev/null 2>&1; then
+    question="$prompt"
+    question="${question% \[y/N/q\]: }"
+    question="${question% \[Y/n/q\]: }"
+    question="${question% \[y/N/q\]}"
+    question="${question% \[Y/n/q\]}"
+    if [[ "$prompt" != \[* ]]; then
+      question="$(loudness_prompt_ts) ${question}"
+    fi
+    echo "$question"
+    def_key="${default,,}"
+    if [[ "$timeout" =~ ^[0-9]+$ ]] && (( timeout > 0 )); then
+      SCRIPT_ARROW_MENU_TIMEOUT="$timeout"
+    fi
+    loudness_arrow_menu "$def_key" \
+      "y|Yes" \
+      "n|No" \
+      "q|Quit"
+    unset SCRIPT_ARROW_MENU_TIMEOUT
+    case "${REPLY,,}" in
+      y) REPLY=Y ;;
+      n) REPLY=N ;;
+      q) REPLY=Q ;;
+      *) REPLY="$default" ;;
+    esac
     return 0
   fi
 
@@ -6268,7 +6299,7 @@ rollback_du() {
 
 revert_entry() {
   local backup="$1" dest="$2" rec_size="$3" rec_mtime="$4"
-  local now_size now_mtime reply="" base side stamp
+  local now_size now_mtime reply="" base side stamp c2="" c3=""
   [[ -f "$backup" && -f "$dest" ]] || return 0
   now_size="$(rollback_size "$backup")"
   now_mtime="$(rollback_mtime "$backup")"
@@ -6281,20 +6312,28 @@ revert_entry() {
     printf '  recorded: %s bytes, %s\n' "$rec_size" "${rec_mtime:-?}"
     printf '  now:      %s bytes, %s\n' "${now_size:-?}" "${now_mtime:-?}"
   fi
-  if [[ -r /dev/tty && -w /dev/tty ]]; then
-    printf 'Revert the backup to %s? [y/N/q] ' "$base" >/dev/tty
+  printf 'Revert the backup to %s?\n' "$base"
+  echo '  [y] Yes, put the backup back'
+  echo '  [N] No, leave the modified file (default)'
+  echo '  [q] Quit'
+  reply=""
+  if [[ -r /dev/tty ]]; then
     IFS= read -r -n 1 reply </dev/tty || reply=""
+    if [[ "$reply" == $'\033' ]]; then
+      IFS= read -r -n 1 -t 0.05 c2 </dev/tty || c2=""
+      IFS= read -r -n 1 -t 0.05 c3 </dev/tty || c3=""
+      case "$c3" in
+        A) reply=y ;;
+        B) reply=n ;;
+        *) reply="" ;;
+      esac
+    fi
   else
-    printf 'Revert the backup to %s? [y/N/q] ' "$base"
     IFS= read -r -n 1 reply || reply=""
   fi
   reply="${reply%$'\r'}"
-  if [[ -n "$reply" ]]; then
-    if [[ -w /dev/tty ]]; then
-      printf '\n' >/dev/tty
-    else
-      printf '\n'
-    fi
+  if [[ -z "$reply" || "$reply" == ' ' ]]; then
+    reply=n
   fi
   case "${reply,,}" in
     n) ;;

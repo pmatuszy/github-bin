@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# v. 20261226.160720 - install questions use the arrow menu; Up/Down and the typed key both work
 # v. 20261206.165421 - ffmpeg.org version is the first releases/*.tar.xz link, not the gpg example
 # v. 20261120.084500 - run_env via "$SCRIPT_ENV_BIN" (/bin/env, else /usr/bin/env, else type -P env)
 # v. 20261024.165427 - SVT-AV1: use installable libsvtav1enc-dev or libsvtav1-dev; retry the other on apt failure
@@ -17,6 +18,8 @@
 # v. 20260811.095711 - add --history (paged changelog via _script_header.sh print_script_history)
 # v. 20260716.231000 - equivalent CLI echo; --dry-run for interactive plan without build
 
+# 2026.12.26 - v. 2.1.37 - install questions use the shared arrow menu when the header is loaded.
+#   Up/Down move, Enter or Space accepts, and the listed key still answers at once.
 # 2026.12.06 - v. 2.1.36 - official tarball URL uses the first releases/ffmpeg-*.tar.xz link (9.1); the gpg example listed ffmpeg-4.3.2 twice and curl rejected the broken URL
 # 2026.10.24 - v. 2.1.35 - SVT-AV1: install whichever of libsvtav1enc-dev / libsvtav1-dev apt can install (newer Ubuntu renamed the package); if one apt install fails, try the other
 # 2026.10.10 - v. 2.1.34 - --install-build-deps (or [d] on the source prompt): install gcc, make, and the development packages, then stop
@@ -1460,6 +1463,33 @@ prompt_reply_is_no() {
     esac
 }
 
+# Choice question. Uses the shared arrow menu when it is loaded.
+# Sets reply to the chosen key, or to the default when the answer is empty.
+ffmpeg_ask_menu() {
+    local def="$1" item key label
+    shift
+    if declare -F script_arrow_menu >/dev/null 2>&1 && [[ -t 0 && -t 1 ]]; then
+        script_arrow_menu "$def" "$@"
+        reply="${REPLY}"
+        return 0
+    fi
+    for item in "$@"; do
+        key="${item%%|*}"
+        label="${item#*|}"
+        if [[ "${key,,}" == "${def,,}" ]]; then
+            printf '  [%s] %s\n' "${key^^}" "$label"
+        else
+            printf '  [%s] %s\n' "$key" "$label"
+        fi
+    done
+    printf 'Choice: '
+    read -r -n 1 reply || reply=""
+    echo
+    if [[ -z "${reply}" || "${reply}" == " " ]]; then
+        reply="$def"
+    fi
+}
+
 ffmpeg_cmdline_is_ffmpeg_or_ffprobe() {
     local cmd="$1"
     [[ "$cmd" =~ ^ffmpeg([[:space:]]|$) || "$cmd" =~ ^ffprobe([[:space:]]|$) ]]
@@ -1655,13 +1685,11 @@ prompt_force_kill_or_skip_running_ffmpeg() {
         echo
         echo "Some ffmpeg/ffprobe process(es) are still running after SIGTERM."
         print_ffmpeg_running_process_list
-        echo "  [F] Force kill (SIGKILL) and wait"
-        echo "  [s] Skip — show versions, continue without stopping jobs"
-        echo "  [q] Quit"
         echo ">>> Waiting for your answer:"
-        echo -n "Choice [F/s/q]: "
-        read -r -n 1 reply || reply=""
-        echo
+        ffmpeg_ask_menu f \
+            "f|Force kill (SIGKILL) and wait" \
+            "s|Skip — show versions, continue without stopping jobs" \
+            "q|Quit"
         case "${reply}" in
             f|F)
                 if kill_running_ffmpeg_forcefully; then
@@ -1704,13 +1732,11 @@ handle_running_ffmpeg_interactive() {
 
     while ffmpeg_is_running; do
         print_ffmpeg_running_process_list
-        echo "  [K] Kill gracefully (SIGTERM) and wait for processes to exit (default)"
-        echo "  [s] Skip — show running vs installable versions, continue without stopping jobs"
-        echo "  [q] Quit"
         echo ">>> Waiting for your answer:"
-        echo -n "Choice [K/s/q] (Enter=kill gracefully): "
-        read -r -n 1 reply || reply=""
-        echo
+        ffmpeg_ask_menu k \
+            "k|Kill gracefully (SIGTERM) and wait for processes to exit (default)" \
+            "s|Skip — show running vs installable versions, continue without stopping jobs" \
+            "q|Quit"
         case "${reply}" in
             s|S|n|N)
                 skip_running_ffmpeg_with_version_summary "${installed}" "${installed_date}"
@@ -1771,10 +1797,11 @@ prompt_remove_old_ffmpeg_installs() {
         vffprobe="${BIN_DIR}/ffprobe-${label}"
         vffplay="${BIN_DIR}/ffplay-${label}"
 
-        echo ">>> Waiting for your answer:"
-        echo -n "Remove ffmpeg-${label}, ffprobe-${label}, ffplay-${label}? [y/N/q] "
-        read -r -n 1 reply || reply=""
-        echo
+        echo "Remove ffmpeg-${label}, ffprobe-${label}, ffplay-${label}?"
+        ffmpeg_ask_menu n \
+            "y|Yes, remove them" \
+            "n|No, keep them (default)" \
+            "q|Quit"
         if prompt_reply_is_yes "${reply}"; then
             log_step "Removing ffmpeg-${label}, ffprobe-${label}, ffplay-${label}"
             remove_versioned_ffmpeg_set "${label}"
@@ -1817,10 +1844,11 @@ prompt_build_from_source_fallback() {
     fi
     echo "  (slow — compiles the ffmpeg.org release tarball; not nightly/git.)"
     echo
-    echo ">>> Waiting for your answer:"
-    echo -n "Build static ffmpeg ${FFMPEG_ORG_VERSION} from official release source? [y/N/q] "
-    read -r -n 1 reply || reply=""
-    echo
+    echo "Build static ffmpeg ${FFMPEG_ORG_VERSION} from official release source?"
+    ffmpeg_ask_menu n \
+        "y|Yes, build from source" \
+        "n|No (default)" \
+        "q|Quit"
     if prompt_reply_is_yes "${reply}"; then
         INSTALL_PLAN="source"
         ensure_source_build_profile_selected
@@ -1856,11 +1884,12 @@ prompt_install_source_build_default() {
     echo "Default: compile ffmpeg ${FFMPEG_ORG_VERSION} from official source (common profile)."
     echo "  Includes libmp3lame, x264, x265, opus, aom, openssl, and other common codecs."
     echo "  Prebuilt static builds (johnvansickle.com) usually lack external encoders such as MP3."
-    echo "  [d] Install gcc, make, and the development packages only (no compile)."
-    echo ">>> Waiting for your answer:"
-    echo -n "Build from official source (common profile)? [Y/n/d/q] "
-    read -r -n 1 reply || reply=""
-    echo
+    echo "Build from official source (common profile)?"
+    ffmpeg_ask_menu y \
+        "y|Yes, compile from official source (default)" \
+        "n|No" \
+        "d|Install gcc, make, and the development packages only" \
+        "q|Quit"
     if prompt_reply_is_quit "${reply}"; then
         echo "Quitting — no changes made."
         quit_prompt_with_optional_old_cleanup
@@ -1894,14 +1923,15 @@ prompt_install_static_optional() {
     fi
 
     static_version="$(planned_static_install_version || true)"
-    echo ">>> Waiting for your answer:"
     if [[ -n "${static_version}" ]]; then
-        echo -n "Install prebuilt static ffmpeg ${static_version} instead (fewer codecs)? [y/N/q] "
+        echo "Install prebuilt static ffmpeg ${static_version} instead (fewer codecs)?"
     else
-        echo -n "Install prebuilt static ffmpeg instead (fewer codecs)? [y/N/q] "
+        echo "Install prebuilt static ffmpeg instead (fewer codecs)?"
     fi
-    read -r -n 1 reply || reply=""
-    echo
+    ffmpeg_ask_menu n \
+        "y|Yes, install the prebuilt static ffmpeg" \
+        "n|No (default)" \
+        "q|Quit"
     if prompt_reply_is_yes "${reply}"; then
         INSTALL_PLAN="static"
         echo "Proceeding with static install..."
@@ -1931,10 +1961,11 @@ prompt_install_dynamic_fallback() {
         return 0
     fi
     echo
-    echo ">>> Waiting for your answer:"
-    echo -n "Install dynamic ffmpeg via apt (${APT_FFMPEG_CANDIDATE})? [y/N/q] "
-    read -r -n 1 reply || reply=""
-    echo
+    echo "Install dynamic ffmpeg via apt (${APT_FFMPEG_CANDIDATE})?"
+    ffmpeg_ask_menu n \
+        "y|Yes, install via apt" \
+        "n|No (default)" \
+        "q|Quit"
     if prompt_reply_is_yes "${reply}"; then
         INSTALL_PLAN="dynamic"
         echo "Proceeding with apt install..."
@@ -2374,10 +2405,11 @@ prompt_suggest_hardware_encoder() {
         else
             echo "NVIDIA GPU detected. Compiling NVENC uses this GPU for encoding."
         fi
-        echo ">>> Waiting for your answer:"
-        echo -n "Compile in NVENC? [Y/n/q] "
-        read -r -n 1 reply || reply=""
-        echo
+        echo "Compile in NVENC?"
+        ffmpeg_ask_menu y \
+            "y|Yes, compile NVENC (default)" \
+            "n|No" \
+            "q|Quit"
         if prompt_reply_is_quit "${reply}"; then
             echo "Quitting — no changes made."
             quit_prompt_with_optional_old_cleanup
@@ -2392,10 +2424,11 @@ prompt_suggest_hardware_encoder() {
     if gpu_vaapi_runtime_looks_available; then
         echo
         echo "VAAPI device detected (/dev/dri). Compiling VAAPI uses an Intel or AMD GPU for encoding."
-        echo ">>> Waiting for your answer:"
-        echo -n "Compile in VAAPI? [Y/n/q] "
-        read -r -n 1 reply || reply=""
-        echo
+        echo "Compile in VAAPI?"
+        ffmpeg_ask_menu y \
+            "y|Yes, compile VAAPI (default)" \
+            "n|No" \
+            "q|Quit"
         if prompt_reply_is_quit "${reply}"; then
             echo "Quitting — no changes made."
             quit_prompt_with_optional_old_cleanup
@@ -2421,10 +2454,11 @@ prompt_source_fdk_aac_if_max() {
     fi
     echo
     echo "max profile: optional libfdk-aac (non-free license, best AAC quality)."
-    echo ">>> Waiting for your answer:"
-    echo -n "Include libfdk-aac in this build? [Y/n/q] "
-    read -r -n 1 reply || reply=""
-    echo
+    echo "Include libfdk-aac in this build?"
+    ffmpeg_ask_menu y \
+        "y|Yes, include libfdk-aac (default)" \
+        "n|No" \
+        "q|Quit"
     if prompt_reply_is_quit "${reply}"; then
         echo "Quitting — no changes made."
         quit_prompt_with_optional_old_cleanup
@@ -2475,14 +2509,19 @@ prompt_confirm_gpu_or_nvidia_profile() {
         log_note "Continuing with ${SOURCE_PROFILE} profile (--yes)."
         return 0
     fi
-    echo ">>> Waiting for your answer:"
     if [[ "${SOURCE_PROFILE}" == jellyfin ]]; then
-        echo -n "Continue with jellyfin profile? [Y/n/q] "
+        echo "Continue with jellyfin profile?"
+        ffmpeg_ask_menu y \
+            "y|Yes, continue (default)" \
+            "n|No" \
+            "q|Quit"
     else
-        echo -n "Continue with ${SOURCE_PROFILE} profile? [y/N/q] "
+        echo "Continue with ${SOURCE_PROFILE} profile?"
+        ffmpeg_ask_menu n \
+            "y|Yes, continue" \
+            "n|No (default)" \
+            "q|Quit"
     fi
-    read -r -n 1 reply || reply=""
-    echo
     if prompt_reply_is_quit "${reply}"; then
         echo "Quitting — no changes made."
         quit_prompt_with_optional_old_cleanup
@@ -2502,17 +2541,14 @@ prompt_source_build_profile_menu() {
     while true; do
         echo
         echo "Source build profile:"
-        echo "  [1] common   — libmp3lame, x264, openssl, aom, … (default)"
-        echo "  [2] min      — smaller/faster static build"
-        echo "  [3] max      — common + extra codecs (optional libfdk-aac)"
-        echo "  [4] gpu      — common + VAAPI (Intel/AMD; shared libs)"
-        echo "  [5] nvidia   — common + NVENC/CUDA (NVIDIA; shared libs)"
-        echo "  [6] jellyfin — Jellyfin-like shared build (VAAPI+NVENC+FDK-AAC)"
-        echo "  [q] Quit"
-        echo ">>> Waiting for your answer:"
-        echo -n "Choice [1/2/3/4/5/6/q] (Enter=common): "
-        read -r -n 1 reply || reply=""
-        echo
+        ffmpeg_ask_menu 1 \
+            "1|common — libmp3lame, x264, openssl, aom, … (default)" \
+            "2|min — smaller/faster static build" \
+            "3|max — common + extra codecs (optional libfdk-aac)" \
+            "4|gpu — common + VAAPI (Intel/AMD; shared libs)" \
+            "5|nvidia — common + NVENC/CUDA (NVIDIA; shared libs)" \
+            "6|jellyfin — Jellyfin-like shared build (VAAPI+NVENC+FDK-AAC)" \
+            "q|Quit"
         case "${reply}" in
             q|Q)
                 echo "Quitting — no changes made."
@@ -4251,10 +4287,11 @@ ffmpeg_source_prompt_install_compile_package() {
     if (( ASSUME_YES == 1 )) || [[ ! -t 0 ]]; then
         echo "Installing ${pkg}."
     else
-        echo ">>> Waiting for your answer:"
-        echo -n "Install ${pkg}? [Y/n/q] "
-        read -r -n 1 reply || reply=""
-        echo
+        echo "Install ${pkg}?"
+        ffmpeg_ask_menu y \
+            "y|Yes, install (default)" \
+            "n|No" \
+            "q|Quit"
         if prompt_reply_is_quit "${reply}"; then
             echo "Quitting — no changes made."
             quit_prompt_with_optional_old_cleanup

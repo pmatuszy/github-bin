@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
+# v. 20261226.160720 - install, reinstall, and update questions use the arrow menu
 # v. 20261219.195119 - initial release: install latest gyroflow mp4_merge under /usr/local/bin
 
+# 2026.12.26 - v. 1.1 - install, reinstall, and update questions use the shared arrow menu.
+#   Up/Down move, Enter or Space accepts, and the listed key still answers at once.
 # 2026.12.19 - v. 1.0 - initial release: install latest mp4_merge from gyroflow/mp4-merge
 #   GitHub releases under /usr/local/bin and create the mp4_merge symlink
 #
@@ -263,7 +266,17 @@ prompt_install_if_missing() {
         echo "Non-interactive session — not installing (default [N])."
         exit 0
     fi
-    mp4_merge_read_key "Install mp4_merge now? [y/N/q]: " n "${INSTALL_MP4_MERGE_READ_TIMEOUT}"
+    echo "Install mp4_merge now?"
+    if declare -F script_arrow_menu >/dev/null 2>&1; then
+        SCRIPT_ARROW_MENU_TIMEOUT="${INSTALL_MP4_MERGE_READ_TIMEOUT}"
+        script_arrow_menu n \
+            "y|Yes, install" \
+            "n|No (default)" \
+            "q|Quit"
+        unset SCRIPT_ARROW_MENU_TIMEOUT
+    else
+        mp4_merge_read_key "Install mp4_merge now? [y/N/q]: " n "${INSTALL_MP4_MERGE_READ_TIMEOUT}"
+    fi
     case "${REPLY}" in
         y|Y) echo "Proceeding with install..." ;;
         q|Q) echo "Quitting — no changes made."; exit 0 ;;
@@ -297,13 +310,32 @@ prompt_if_already_installed() {
 
     if [[ -n "${installed_hash}" && "${installed_hash}" == "${latest_digest}" ]]; then
         echo "You already have the latest version."
-        echo -n "Reinstall it anyway? [y/N/q] "
+        echo "Reinstall it anyway?"
+        if declare -F script_arrow_menu >/dev/null 2>&1 && [[ -t 0 ]]; then
+            script_arrow_menu n \
+                "y|Yes, reinstall" \
+                "n|No (default)" \
+                "q|Quit"
+            reply="${REPLY}"
+        else
+            echo -n "Reinstall it anyway? [y/N/q] "
+            read -r -n 1 reply || reply=""
+            echo
+        fi
     else
-        echo -n "Update/install version ${latest} now? [Y/n/q] "
+        echo "Update/install version ${latest} now?"
+        if declare -F script_arrow_menu >/dev/null 2>&1 && [[ -t 0 ]]; then
+            script_arrow_menu y \
+                "y|Yes, update (default)" \
+                "n|No" \
+                "q|Quit"
+            reply="${REPLY}"
+        else
+            echo -n "Update/install version ${latest} now? [Y/n/q] "
+            read -r -n 1 reply || reply=""
+            echo
+        fi
     fi
-
-    read -r -n 1 reply || reply=""
-    echo
 
     if [[ -n "${installed_hash}" && "${installed_hash}" == "${latest_digest}" ]]; then
         case "${reply}" in

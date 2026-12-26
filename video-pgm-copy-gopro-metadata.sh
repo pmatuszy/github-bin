@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261226.160720 - Copy GoPro metadata uses the arrow menu; Up/Down and the typed key both work
 # v. 20261020.194500 - Proposed copy checklist side-by-side; missing shown as *MISSING*
 # v. 20261020.194400 - Proposed copy: Source then Destination checklist (present / missing)
 # v. 20261020.194000 - gpmd remux: map the real gpmd stream index (not 1:d:0); fix mktemp; show ffmpeg error
@@ -9,6 +10,8 @@
 # v. 20261020.192700 - Proposed copy / progress lines spell out exiftool tags vs GoPro gpmd stream
 # v. 20261020.191200 - initial release: extract / copy GoPro GPS+camera metadata; fuzzy-match counterparts by name
 #
+# 2026.12.26 - v. 0.1.9 - "Copy GoPro metadata?" uses the shared arrow menu. Up/Down move,
+#   Enter or Space accepts, and y, n, or q still answers at once.
 # 2026.10.20 - v. 0.1.8 - Proposed copy checklist is side-by-side (Source | Destination); missing values shown as *MISSING*
 # 2026.10.20 - v. 0.1.7 - before copy, print Source then Destination checklists (GPS, Make/Model, GoPro tags, gpmd, media dates: present/missing + short detail)
 # 2026.10.20 - v. 0.1.6 - gpmd remux failed often because ffmpeg mapped 1:d:0 and used a bad mktemp template; now find the gpmd/GoPro MET stream index (same rules as gopro-to-gpx), map 1:INDEX, print ffmpeg's error, and treat gpmd failure as a warning when tags already wrote
@@ -779,8 +782,16 @@ cgm_confirm_pair() {
     echo "$(cgm_ts) Non-interactive without -y: skip this pair."
     return 1
   fi
-  keys="$(cgm_keys y y n q)"
-  cgm_read_key "Copy GoPro metadata [${keys}]? " y
+  echo "Copy GoPro metadata?"
+  if declare -F script_arrow_menu >/dev/null 2>&1; then
+    script_arrow_menu y \
+      "y|Copy (default)" \
+      "n|Skip" \
+      "q|Quit"
+  else
+    keys="$(cgm_keys y y n q)"
+    cgm_read_key "Copy GoPro metadata [${keys}]? " y
+  fi
   case "$(cgm_choice "$REPLY")" in
     y)
       cgm_print_selected "y = Copy (tags + gpmd when available)"

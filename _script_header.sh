@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261226.160720 - script_arrow_menu: M and m stay different keys; optional SCRIPT_ARROW_MENU_TIMEOUT; apt install question uses the arrow menu
 # v. 20261222.085055 - script_arrow_menu: a menu that does not fit on screen must not fail under set -e and the ERR trap
 # v. 20261219.201725 - script_arrow_menu: always draw the full menu; drop the short on-screen window
 # v. 20261219.201125 - script_arrow_menu: keep fast Up/Down redraw on-screen; window a menu taller than the terminal
@@ -29,6 +30,11 @@
 # v. 20260716.173600 - print_version_banner uses CALLER_SCRIPT version fields
 # v. 20260716.163300 - versioning v. YYYYMMDD.HH24MISS; parse first # v. YYYYMMDD.HHMMSS line
 
+# 2026.12.26 - v. 1.79.160720 - script_arrow_menu keeps M and m as different answers when both
+#                        are listed. A typed key still matches without regard to case when only
+#                        one of those letters is on the menu. SCRIPT_ARROW_MENU_TIMEOUT, in
+#                        seconds, accepts the default when nobody answers. The apt install
+#                        question uses the same menu, so Up/Down and the typed key both work.
 # 2026.12.22 - v. 1.78.085055 - script_arrow_menu: if the menu does not fit on screen, the fit
 #                        check returns success. Under set -e and the ERR trap, rename.sh
 #                        otherwise stopped at "Use colors?" with
@@ -505,7 +511,15 @@ pgm_prompt_before_apt_install() {
     return 1
   fi
 
-  read -r -p "Install package(s) ${pkg_list} now? [Y/n]: " ans
+  echo "Install package(s) ${pkg_list} now?"
+  if declare -F script_arrow_menu >/dev/null 2>&1; then
+    script_arrow_menu y \
+      "y|Yes, install (default)" \
+      "n|No"
+    ans="$REPLY"
+  else
+    read -r -p "Install package(s) ${pkg_list} now? [Y/n]: " ans
+  fi
   case "${ans}" in
     n|N|no|NO)
       echo "(PGM) Skipped installation of: ${pkg_list}"
@@ -741,7 +755,9 @@ script_printf_prompt() {
 # Usage: script_arrow_menu DEFAULT_KEY "key|label" "key|label" ...
 # Sets REPLY to the chosen key (lowercase). Up/Down move; Enter or Space accepts;
 # pressing a listed key accepts immediately (keys may be longer than one character).
+# When two listed keys differ only by case, such as M and m, REPLY keeps that case.
 # Digits 1/2 map to y/n when those keys are options and 1/2 are not.
+# SCRIPT_ARROW_MENU_TIMEOUT, in seconds, accepts the default when nobody answers.
 # SCRIPT_ARROW_MENU_START_KEY highlights that row without marking it default.
 # SCRIPT_ARROW_MENU_RETURN_KEYS (e.g. "?") returns that key in REPLY and leaves
 # SCRIPT_ARROW_MENU_LAST_KEY as the highlighted option. Non-TTY: static list + one-key read.
@@ -833,6 +849,63 @@ script_arrow_choice() {
   c="${c//$'\r'/}"
   c="${c//$'\n'/}"
   printf '%s' "$c"
+}
+
+# How many listed keys become WANT after lowercasing. Used while a menu is open.
+script_arrow_menu_case_count() {
+  local want="$1" k n=0
+  want="$(script_arrow_choice "$want")"
+  for k in "${keys[@]}"; do
+    [[ "$(script_arrow_choice "$k")" == "$want" ]] && ((++n)) || true
+  done
+  printf '%s' "$n"
+}
+
+# REPLY for menu row IDX. Ordinary keys stay lowercase. A key keeps its own case
+# when another listed key differs only by case.
+script_arrow_menu_reply_idx() {
+  local idx="$1" key
+  key="${keys[idx]}"
+  if (( $(script_arrow_menu_case_count "$key") > 1 )); then
+    REPLY="$key"
+  else
+    REPLY="$(script_arrow_choice "$key")"
+  fi
+}
+
+# Find the row for typed text. An exact key wins. Otherwise the match ignores case,
+# and the first listed key wins when two keys differ only by case and the typed
+# letter matches neither exactly.
+# Sets SCRIPT_ARROW_MATCH_I, SCRIPT_ARROW_MATCH_EXACT, SCRIPT_ARROW_MATCH_LONGER.
+script_arrow_menu_match_typed() {
+  local typed_raw="$1" typed_lc i k
+  typed_lc="$(script_arrow_choice "$typed_raw")"
+  SCRIPT_ARROW_MATCH_I=-1
+  SCRIPT_ARROW_MATCH_EXACT=0
+  SCRIPT_ARROW_MATCH_LONGER=0
+  for (( i = 0; i < ${#keys[@]}; i++ )); do
+    k="${keys[i]}"
+    if [[ "$k" == "$typed_raw" ]]; then
+      SCRIPT_ARROW_MATCH_EXACT=1
+      SCRIPT_ARROW_MATCH_I=$i
+    elif [[ "$k" == "$typed_raw"* ]]; then
+      SCRIPT_ARROW_MATCH_LONGER=1
+    fi
+  done
+  if (( SCRIPT_ARROW_MATCH_EXACT )); then
+    return 0
+  fi
+  for (( i = 0; i < ${#keys[@]}; i++ )); do
+    k="$(script_arrow_choice "${keys[i]}")"
+    if [[ "$k" == "$typed_lc" ]]; then
+      if (( ! SCRIPT_ARROW_MATCH_EXACT )); then
+        SCRIPT_ARROW_MATCH_EXACT=1
+        SCRIPT_ARROW_MATCH_I=$i
+      fi
+    elif [[ "$k" == "$typed_lc"* ]]; then
+      SCRIPT_ARROW_MATCH_LONGER=1
+    fi
+  done
 }
 
 script_arrow_key_disp() {
@@ -954,7 +1027,11 @@ script_arrow_menu() {
     fi
     script_arrow_flush_stdin
     byte=""
-    read -n 1 byte || byte=""
+    if [[ "${SCRIPT_ARROW_MENU_TIMEOUT:-}" =~ ^[0-9]+$ ]] && (( SCRIPT_ARROW_MENU_TIMEOUT > 0 )); then
+      read -t "$SCRIPT_ARROW_MENU_TIMEOUT" -n 1 byte || byte=""
+    else
+      read -n 1 byte || byte=""
+    fi
     echo
     ch="$(script_arrow_choice "$byte")"
     if [[ -z "$ch" && -n "$def_key" ]]; then
@@ -966,6 +1043,18 @@ script_arrow_menu() {
         1) ch=y ;;
         2) ch=n ;;
       esac
+    fi
+    script_arrow_menu_match_typed "$byte"
+    if (( SCRIPT_ARROW_MATCH_EXACT && SCRIPT_ARROW_MATCH_I >= 0 )); then
+      script_arrow_menu_reply_idx "$SCRIPT_ARROW_MATCH_I"
+      return 0
+    fi
+    if [[ "$byte" != "$ch" ]]; then
+      script_arrow_menu_match_typed "$ch"
+      if (( SCRIPT_ARROW_MATCH_EXACT && SCRIPT_ARROW_MATCH_I >= 0 )); then
+        script_arrow_menu_reply_idx "$SCRIPT_ARROW_MATCH_I"
+        return 0
+      fi
     fi
     REPLY="$ch"
     return 0
@@ -1156,31 +1245,35 @@ script_arrow_menu() {
   script_arrow_menu_draw
 
   local typed="" exact=0 longer=0 match_i=-1 k="" old_idx=0
+  local menu_timeout="${SCRIPT_ARROW_MENU_TIMEOUT:-}"
   while (( ! accepted )); do
     byte=""
     if [[ -n "$typed" ]]; then
       # Incomplete multi-char tag (e.g. "t" of "t4"): wait briefly for the rest.
       IFS= read -r -t 0.9 -n 1 byte || byte=""
       if [[ -z "$byte" ]]; then
-        exact=0
-        match_i=-1
-        for (( i = 0; i < n; i++ )); do
-          if [[ "$(script_arrow_choice "${keys[i]}")" == "$typed" ]]; then
-            exact=1
-            match_i=$i
-            break
-          fi
-        done
-        if (( exact )); then
-          idx=$match_i
-          REPLY="$typed"
-          SCRIPT_ARROW_MENU_LAST_KEY="$typed"
+        script_arrow_menu_match_typed "$typed"
+        if (( SCRIPT_ARROW_MATCH_EXACT && ! SCRIPT_ARROW_MATCH_LONGER && SCRIPT_ARROW_MATCH_I >= 0 )); then
+          idx=$SCRIPT_ARROW_MATCH_I
+          script_arrow_menu_reply_idx "$idx"
+          SCRIPT_ARROW_MENU_LAST_KEY="$(script_arrow_choice "${keys[idx]}")"
           accepted=1
           script_arrow_menu_redraw
           break
         fi
         typed=""
         continue
+      fi
+    elif [[ "$menu_timeout" =~ ^[0-9]+$ ]] && (( menu_timeout > 0 )); then
+      if ! IFS= read -r -t "$menu_timeout" -n 1 byte; then
+        if [[ -n "$def_key" ]]; then
+          REPLY="$def_key"
+        else
+          script_arrow_menu_reply_idx "$idx"
+        fi
+        SCRIPT_ARROW_MENU_LAST_KEY="$(script_arrow_choice "${keys[idx]}")"
+        accepted=1
+        break
       fi
     else
       IFS= read -r -n 1 byte || byte=""
@@ -1222,8 +1315,8 @@ script_arrow_menu() {
 
     # Enter, Space, or empty (timeout) accept the highlighted row.
     if [[ -z "$byte" || "$byte" == $'\n' || "$byte" == $'\r' || "$byte" == ' ' ]]; then
-      REPLY="$(script_arrow_choice "${keys[idx]}")"
-      SCRIPT_ARROW_MENU_LAST_KEY="$REPLY"
+      script_arrow_menu_reply_idx "$idx"
+      SCRIPT_ARROW_MENU_LAST_KEY="$(script_arrow_choice "${keys[idx]}")"
       accepted=1
       break
     fi
@@ -1231,8 +1324,8 @@ script_arrow_menu() {
     ch="$(script_arrow_choice "$byte")"
     if [[ -z "$typed" ]] && (( has_y && has_n && ! has_1 && ! has_2 )); then
       case "$ch" in
-        1) ch=y ;;
-        2) ch=n ;;
+        1) ch=y; byte=y ;;
+        2) ch=n; byte=n ;;
       esac
     fi
 
@@ -1243,23 +1336,15 @@ script_arrow_menu() {
       break
     fi
 
-    typed+="$ch"
-    exact=0
-    longer=0
-    match_i=-1
-    for (( i = 0; i < n; i++ )); do
-      k="$(script_arrow_choice "${keys[i]}")"
-      if [[ "$k" == "$typed" ]]; then
-        exact=1
-        match_i=$i
-      elif [[ "$k" == "$typed"* ]]; then
-        longer=1
-      fi
-    done
-    if (( exact && ! longer )); then
+    typed+="$byte"
+    script_arrow_menu_match_typed "$typed"
+    exact=$SCRIPT_ARROW_MATCH_EXACT
+    longer=$SCRIPT_ARROW_MATCH_LONGER
+    match_i=$SCRIPT_ARROW_MATCH_I
+    if (( exact && ! longer && match_i >= 0 )); then
       idx=$match_i
-      REPLY="$typed"
-      SCRIPT_ARROW_MENU_LAST_KEY="$typed"
+      script_arrow_menu_reply_idx "$idx"
+      SCRIPT_ARROW_MENU_LAST_KEY="$(script_arrow_choice "${keys[idx]}")"
       accepted=1
       script_arrow_menu_redraw
       break
