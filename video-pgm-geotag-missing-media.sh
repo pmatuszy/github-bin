@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261226.145338 - smart loading reads the times inside a track whose name has no date
 # v. 20261226.142746 - read .kml tracks that have a time and a position
 # v. 20261226.141439 - the subdirectory question prints its choices only in the arrow menu
 # v. 20261222.155114 - suggest nearby geotagged files from the same directory, and [M] prints their Google Maps links
@@ -94,6 +95,9 @@
 # v. 20261009.160131 - also read .tcx tracks; a Trackpoint with a time and a position is used like a GPX point
 # v. 20261009.151425 - report which photos and videos have no location, and write one from the nearest GPX point
 
+# 2026.12.26 - v. 0.93 - smart loading opens a track whose name has no day and no year, and keeps
+#   it when a time inside falls in the smart window. A file with no usable time is still read.
+#   A name that already gives the day is still judged by that name.
 # 2026.12.26 - v. 0.92 - .kml tracks are read with .gpx, .tcx, and GPSData*.txt. A point is used
 #   when it has a time and a position: a gx:Track when and coord, or a Placemark TimeStamp
 #   and Point. KML coordinates are longitude, then latitude. A KML time is UTC.
@@ -339,8 +343,10 @@ answers, the script prints how to run the same thing from the command line. Ever
 .tcx, .kml, and GPSData*.txt file is considered. When a name gives the day, as 20260920, 2026-09-20,
 or 2026_09_20, smart loading uses that day and leaves out a file from another
 day. A name that starts with another year is left out too. A file with no day
-and no year in the name is still read. Dashes, underscores, and dots are the
-same. The count printed before the report is that set. Tracks are read
+and no year in the name is opened, and smart loading keeps it when a time
+inside falls in that same window. A file with no usable time is still read.
+Dashes, underscores, and dots are the same. The count printed before the
+report is that set. Tracks are read
 only when a photo or video still has no location. The script says how many
 need geotagging, and how many already have a location, before that read.
 
@@ -1178,7 +1184,7 @@ gm_add_gpx() {
   local rp="$1" base
   [[ -f "$rp" && -s "$rp" ]] || return 1
   base="${rp##*/}"
-  gm_track_year_ok "$base" || return 1
+  gm_track_year_ok "$base" "$rp" || return 1
   [[ -n "${SEEN_GPX[$rp]:-}" ]] && return 1
   SEEN_GPX[$rp]=1
   printf '%s\0' "$rp" >> "$WORK/gpx"
@@ -1460,8 +1466,26 @@ gm_track_ymd() {
   return 1
 }
 
+gm_undated_track_ok() {
+  local path="$1" span start end
+  [[ -n "${PY_HELPER:-}" && -f "$PY_HELPER" ]] || return 0
+  span="$(python3 "$PY_HELPER" track-span "$path" 2>/dev/null)" || return 0
+  span="${span//$'\r'/}"
+  span="${span//$'\n'/}"
+  if [[ -z "$span" || "$span" == none ]]; then
+    return 0
+  fi
+  start="${span%% *}"
+  end="${span##* }"
+  [[ "$start" =~ ^[0-9]{8}$ && "$end" =~ ^[0-9]{8}$ ]] || return 0
+  if (( 10#$end >= 10#$TRACK_FROM && 10#$start <= 10#$TRACK_TO )); then
+    return 0
+  fi
+  return 1
+}
+
 gm_track_year_ok() {
-  local base="$1" y day from_y to_y
+  local base="$1" path="${2:-}" y day from_y to_y
   (( TRACK_ALL )) && return 0
   if day=$(gm_track_ymd "$base"); then
     if (( TRACK_SMART )); then
@@ -1482,6 +1506,10 @@ gm_track_year_ok() {
     fi
     [[ -n "${TRACK_YEAR[$y]:-}" ]] && return 0
     return 1
+  fi
+  if (( TRACK_SMART )) && [[ -n "$path" ]]; then
+    gm_undated_track_ok "$path"
+    return $?
   fi
   return 0
 }
@@ -2146,7 +2174,7 @@ gm_add_conf_tracks() {
       if (( TRACK_ALL )); then
         echo "$(gm_ts) ${path}: ${n_here} .gpx/.tcx/.kml/GPSData*.txt files, including every subdirectory"
       elif (( TRACK_SMART )); then
-        echo "$(gm_ts) ${path}: ${n_here} .gpx/.tcx/.kml/GPSData*.txt files from ${SMART_FROM} to ${SMART_TO}, plus files with no day in the name, including every subdirectory"
+        echo "$(gm_ts) ${path}: ${n_here} .gpx/.tcx/.kml/GPSData*.txt files from ${SMART_FROM} to ${SMART_TO}, including every subdirectory"
       else
         echo "$(gm_ts) ${path}: ${n_here} .gpx/.tcx/.kml/GPSData*.txt files from ${TRACK_SPAN}, plus files with no year in the name, including every subdirectory"
       fi

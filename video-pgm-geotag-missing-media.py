@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# v. 20261226.145338 - print the first and last day inside a track, for smart loading
 # v. 20261226.142746 - read .kml tracks that have a time and a position
 # v. 20261222.155114 - suggest other geotagged files in the same directory that are close in time
 # v. 20261013.092056 - a tracks folder from the conf also reads GPSData*.txt
@@ -88,6 +89,8 @@
 # v. 20261009.160131 - also read .tcx tracks; a Trackpoint with a time and a position joins the same search as GPX
 # v. 20261009.151425 - match a photo or video time to the nearest GPX point and write that location with exiftool
 
+# 2026.12.26 - v. 0.89 - track-span prints the first and last UTC day of the timed points in a
+#                        track, or none when the file has no usable time
 # 2026.12.26 - v. 0.88 - .kml tracks are read with .gpx, .tcx, and GPSData*.txt. A gx:Track
 #                        when and coord, or a Placemark TimeStamp and Point, is one point.
 #                        KML coordinates are longitude, then latitude. A KML time is UTC.
@@ -186,6 +189,7 @@ Subcommands:
   scan        Read the lists, print the report, write a plan file.
   write       Write the locations in that plan. Files already tagged are not in the plan.
   check-tz    Print the offset in +HH:MM form, or exit 1.
+  track-span  Print the first and last day of the timed points in one track, or none.
   selftest    Check the clock and the matcher. No exiftool and no media files.
 """
 
@@ -1042,6 +1046,31 @@ def track_label(path):
     if path.lower().endswith(".kml"):
         return "KML"
     return "GPX"
+
+
+def track_day_span(path):
+    """First and last UTC day of the timed points, as YYYYMMDD. None when there is no usable time."""
+    loaded, err = load_track(path)
+    if err or not loaded:
+        return None
+    points, _skipped = loaded
+    if not points:
+        return None
+    start = time.strftime("%Y%m%d", time.gmtime(points[0][0]))
+    end = time.strftime("%Y%m%d", time.gmtime(points[-1][0]))
+    return start, end
+
+
+def cmd_track_span(argv):
+    if len(argv) != 1:
+        eprint("Usage: video-pgm-geotag-missing-media.py track-span FILE")
+        return 1
+    span = track_day_span(argv[0])
+    if span is None:
+        print("none")
+        return 0
+    print("%s %s" % span)
+    return 0
 
 
 def nearest_index(points, epoch):
@@ -3097,6 +3126,8 @@ def selftest():
         assert file_points[1][1] == 50.1
         assert file_points[1][2] == 19.1
         assert track_label(kml_path) == "KML"
+        assert track_day_span(kml_path) == ("20260801", "20260801")
+        assert track_day_span(os.path.join(folder, "missing.kml")) is None
         kml_rows = match_files(
             [os.path.join(folder, "from-kml.jpg")],
             [{"SourceFile": os.path.join(folder, "from-kml.jpg"), "EXIF:DateTimeOriginal": "2026:08:01 16:00:01"}],
@@ -3251,7 +3282,7 @@ def selftest():
 
 def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
-        print("Usage: video-pgm-geotag-missing-media.py scan|write|write-place|plan-lines|check-tz|check-coord|reverse|year-range|track-roots|need-geotag|smart-span|selftest")
+        print("Usage: video-pgm-geotag-missing-media.py scan|write|write-place|plan-lines|check-tz|check-coord|reverse|year-range|track-roots|need-geotag|smart-span|track-span|selftest")
         print("The shell script video-pgm-geotag-missing-media.sh is the way to run this.")
         return 0
     cmd = argv[1]
@@ -3271,6 +3302,8 @@ def main(argv):
         return cmd_need_geotag(argv[2:])
     if cmd == "smart-span":
         return cmd_smart_span(argv[2:])
+    if cmd == "track-span":
+        return cmd_track_span(argv[2:])
     if cmd == "scan":
         return cmd_scan(argv[2:])
     if cmd == "write":
