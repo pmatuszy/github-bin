@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261226.141439 - the subdirectory question prints its choices only in the arrow menu
 # v. 20261222.155114 - suggest nearby geotagged files from the same directory, and [M] prints their Google Maps links
 # v. 20261116.224800 - no blank line between question/prompt and arrow menu
 # v. 20261116.160000 - multi-choice prompts use shared script_arrow_menu (Up/Down)
@@ -92,6 +93,9 @@
 # v. 20261009.160131 - also read .tcx tracks; a Trackpoint with a time and a position is used like a GPX point
 # v. 20261009.151425 - report which photos and videos have no location, and write one from the nearest GPX point
 
+# 2026.12.26 - v. 0.91 - "Look in subdirectories too?" printed the choices once as plain lines
+#   and again in the arrow menu. The question now prints only the arrow menu, like the
+#   colors question and the report question.
 # 2026.12.22 - v. 0.90 - a file with no track point close enough can use the location of another
 #   file in the same directory that already has a location, when that file is close in time
 #   (10 minutes unless --nearby-gap says otherwise). [p1], [p2], ... choose one. [M] prints
@@ -1318,12 +1322,8 @@ gm_ask_scope() {
   echo
   if (( ${#DIR_INPUTS[@]} > 1 )); then
     echo "Look in subdirectories of these directories too?"
-    echo "  [A] All subdirectories (default)"
-    echo "  [c] Current directories only"
   else
     echo "Look in subdirectories too?"
-    echo "  [A] All subdirectories (default)"
-    echo "  [c] Current directory only"
   fi
   gm_arrow_menu a \
     "a|All subdirectories (default)" \
