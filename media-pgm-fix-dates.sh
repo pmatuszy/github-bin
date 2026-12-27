@@ -1,4 +1,5 @@
 #!/bin/bash
+# v. 20261227.141105 - ask timezone; guess from embedded GPS and the shooting date (summer/winter); write the zone and keep the clock
 # v. 20261201.105600 - exiftool bar: (N/M this batch, A/B overall) for files that still need a decision
 # v. 20261201.075500 - 70mai EV* files: offer file-name time minus 5s; [e] applies that for later EV files this run
 # v. 20261121.124500 - decide menu: [z] change batch size (extends or shortens the current decide round)
@@ -39,6 +40,10 @@
 # v. 20261020.150400 - date menu: ASCII n/a so parenthetical notes share one column
 # v. 20261020.145500 - fix file / media dates when the name, filesystem, and tags disagree
 #
+# 2026.12.27 - v. 0.1.32 - ask which timezone to store. Guess from the first embedded GPS point
+#   and the shooting date, including summer or winter time. The camera clock digits stay as they
+#   are. Videos get Keys:CreationDate with the offset; photos get OffsetTimeOriginal. Files whose
+#   dates already agree still get the zone. -y writes the GPS guess and does not ask.
 # 2026.12.01 - v. 0.1.31 - exiftool progress shows this batch's write (28/50 this batch) and that file's place among every file that still needed a decision (78/1312 overall)
 # 2026.12.01 - v. 0.1.30 - 70mai event files (EV*): menu row Event -5s is the file-name stamp minus 5 seconds (becomes the oldest default). [e] queues that time for this file and every later EV* file; other names still prompt. [1] stays the unadjusted file-name time.
 # 2026.11.15 - v. 0.1.29 - SUMMARY prints Script + Version at the top (shared identity helper)
@@ -97,6 +102,8 @@
 # Align filesystem times and media CreateDate when they disagree with each othe
 # or with a date stamp in the file name. Contour-style clips normalize to
 # name=start, filesystem=end, media=start (see Contour notes in --help).
+# Also ask which timezone to store beside the camera clock. The guess uses
+# embedded GPS and the shooting date. The clock digits are not shifted.
 #
 
 show_help() {
@@ -110,6 +117,14 @@ Compare the date in the file name, the filesystem time, and the media
 CreateDate (DateTimeOriginal for many photos). When they disagree by more
 than two minutes, ask which date to use. The default is the oldest usable
 stamp. Dates before 1990-01-01 are ignored.
+
+Timezone: the script asks which zone to store. It guesses from the first
+embedded GPS point and the shooting date, including summer or winter time
+for that zone. The camera clock stays as it is (08:35:56 stays 08:35:56).
+A video gets Keys:CreationDate such as 2026:12:15 08:35:56+04:00. A photo
+gets OffsetTimeOriginal, OffsetTime, and OffsetTimeDigitized. Files whose
+dates already agree still get the zone. -y writes the GPS guess and does
+not ask. With no GPS, -y leaves the timezone unchanged.
 
 Work is batched: for each batch the script asks every decision first, then
 writes (so you are not waiting on exiftool between prompts). Default batch
@@ -141,7 +156,8 @@ Options:
   -v, --version        Print script version and exit.
   --history            Print script changelog from the header and exit.
   -y, --yes            Apply without asking: Contour normalize when Contou
-                       applies; otherwise the oldest usable date.
+                       applies; otherwise the oldest usable date. Timezone
+                       uses the GPS guess when a file has GPS.
   -r, --recursive      Also scan subdirectories.
   --dry-run            Show what would change; do not write.
   --verbose            Print every file check (stamps + verdict), including
@@ -151,6 +167,15 @@ Options:
                        (MFD_FORCE_CONTOUR=1 does the same.)
   --batch-size N       Decide/apply this many files per batch (default: all
                        if ≤50 files, else 50).
+
+Timezone keys (asked once, before date decisions):
+  Y                    Write the GPS timezone. Each file with GPS uses its
+                       own point and shooting date. A file with no GPS uses
+                       the guess shown in the question.
+  c                    Write this computer's timezone for the shooting date.
+  t                    Type a timezone (Asia/Muscat) or an offset (+04:00).
+  n                    Leave timezone unchanged.
+  q                    Quit.
 
 Interactive keys (per file) — decisions only; writes run after the batch's
 questions:
@@ -284,6 +309,11 @@ mfd_print_summary() {
   mfd_summary_kv "Disagreed:" "$MISMATCH"
   mfd_summary_kv "Fixed:" "$FIXED"
   mfd_summary_kv "Skipped/kept:" "$SKIPPED"
+  mfd_summary_kv "Timezone written:" "${TZ_WRITTEN:-0}"
+  mfd_summary_kv "Timezone already set:" "${TZ_ALREADY:-0}"
+  if (( ${TZ_FAILED:-0} > 0 )); then
+    mfd_summary_kv "Timezone not stored:" "$TZ_FAILED"
+  fi
   if (( DRY_RUN )); then
     mfd_summary_kv "Mode:" "dry-run (nothing written)"
   fi
@@ -1472,6 +1502,7 @@ mfd_apply_plans() {
     if [[ "$kind" == "contour" ]]; then
       if mfd_apply_contour_normalize "$path" "${PLAN_EPOCH[i]}" "${PLAN_END_E[i]}"; then
         FIXED=$((FIXED + 1))
+        mfd_note_date_write "$path" "${MFD_APPLIED_PATH:-$path}" "${PLAN_EPOCH[i]}"
         mfd_show_result_table "${MFD_APPLIED_PATH:-$path}" \
           "${PLAN_BEFORE_NAME[i]}" "${PLAN_BEFORE_FS[i]}" "${PLAN_BEFORE_MEDIA[i]}"
       else
@@ -1480,6 +1511,7 @@ mfd_apply_plans() {
     else
       if mfd_apply_epoch "$path" "${PLAN_EPOCH[i]}"; then
         FIXED=$((FIXED + 1))
+        mfd_note_date_write "$path" "$path" "${PLAN_EPOCH[i]}"
         echo "$(mfd_ts) Set from ${PLAN_LABEL[i]}: $(mfd_format_epoch_display "${PLAN_EPOCH[i]}")"
         mfd_show_result_table "$path" \
           "${PLAN_BEFORE_NAME[i]}" "${PLAN_BEFORE_FS[i]}" "${PLAN_BEFORE_MEDIA[i]}"
@@ -1849,6 +1881,33 @@ mfd_prescan_progress_line() {
   MFD_PROGRESS_ACTIVE=1
 }
 
+mfd_gps_progress_line() {
+  local done="$1" total="$2" name="$3"
+  local pct=0 bar msg width room bar_w=20 base
+  if (( total > 0 )); then
+    pct=$(( done * 100 / total ))
+  fi
+  (( pct > 100 )) && pct=100
+  bar="$(mfd_make_bar "$pct" "$bar_w")"
+  base="${name##*/}"
+  printf -v msg '%s GPS       %3d%% [%s]  %s/%s' \
+    "$(mfd_ts)" "$pct" "$bar" "$done" "$total"
+  width="${COLUMNS:-80}"
+  [[ "$width" =~ ^[0-9]+$ ]] || width=80
+  room=$(( width - ${#msg} - 2 ))
+  if (( room >= 8 )) && [[ -n "$base" ]]; then
+    if (( ${#base} > room )); then
+      base="…${base: -$(( room - 1 ))}"
+    fi
+    msg+="  ${base}"
+  fi
+  if (( ${#msg} > width )); then
+    msg="${msg:0:width}"
+  fi
+  printf '\r%s\033[K' "$msg"
+  MFD_PROGRESS_ACTIVE=1
+}
+
 # Classify each file once: agree/skip out of the work list; disagree stays actionable.
 # Sets ACTIONABLE / ACTIONABLE_COUNT / ALREADY_OK. Verbose prints each skip during pre-scan.
 mfd_prescan_actionable() {
@@ -1981,6 +2040,624 @@ mfd_prompt_change_batch_size() {
   echo "$(mfd_ts) Batch size is now ${BATCH_SIZE} (this round: question ${MFD_Q_BATCH_POS}/${MFD_Q_BATCH_TOTAL})."
 }
 
+mfd_is_picture_file() {
+  local ext="${1##*.}"
+  ext="${ext,,}"
+  case "$ext" in
+    jpg|jpeg|png|tif|tiff|heic|heif|webp|gif|bmp|raw|cr2|cr3|nef|arw|dng|orf|rw2)
+      return 0 ;;
+    *)
+      return 1 ;;
+  esac
+}
+
+# Remember a date write so the later timezone stamp uses the clock that was chosen.
+# Contour rename: old path → new path.
+mfd_note_date_write() {
+  local old="$1" new="$2" epoch="$3" clock
+  [[ -n "$new" && "$epoch" =~ ^[0-9]+$ ]] || return 0
+  clock="$(date -d "@${epoch}" '+%Y:%m:%d %H:%M:%S' 2>/dev/null)" || return 0
+  MFD_APPLIED_CLOCK["$new"]="$clock"
+  if [[ "$old" != "$new" ]]; then
+    MFD_RENAMED_TO["$old"]="$new"
+    MFD_APPLIED_CLOCK["$old"]="$clock"
+  fi
+}
+
+mfd_timezone_path() {
+  local f="$1"
+  if [[ -f "$f" ]]; then
+    printf '%s\n' "$f"
+    return 0
+  fi
+  if [[ -n "${MFD_RENAMED_TO[$f]:-}" && -f "${MFD_RENAMED_TO[$f]}" ]]; then
+    printf '%s\n' "${MFD_RENAMED_TO[$f]}"
+    return 0
+  fi
+  return 1
+}
+
+# +0400 / +04:00 / +04 → +04:00. Empty on failure.
+mfd_norm_offset() {
+  local raw="$1" sign hh mm
+  raw="${raw// /}"
+  raw="${raw#UTC}"
+  raw="${raw#utc}"
+  if [[ "$raw" =~ ^([+-])([0-9]{1,2})$ ]]; then
+    sign="${BASH_REMATCH[1]}"
+    hh="${BASH_REMATCH[2]}"
+    mm="00"
+  elif [[ "$raw" =~ ^([+-])([0-9]{2})([0-9]{2})$ ]]; then
+    sign="${BASH_REMATCH[1]}"
+    hh="${BASH_REMATCH[2]}"
+    mm="${BASH_REMATCH[3]}"
+  elif [[ "$raw" =~ ^([+-])([0-9]{2}):([0-9]{2})$ ]]; then
+    sign="${BASH_REMATCH[1]}"
+    hh="${BASH_REMATCH[2]}"
+    mm="${BASH_REMATCH[3]}"
+  else
+    return 1
+  fi
+  hh=$((10#$hh))
+  mm=$((10#$mm))
+  (( hh <= 14 && mm <= 59 )) || return 1
+  printf '%s%02d:%02d\n' "$sign" "$hh" "$mm"
+}
+
+mfd_zone_file_ok() {
+  local zone="$1"
+  [[ "$zone" =~ ^[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+)+$ ]] || return 1
+  [[ -f "/usr/share/zoneinfo/${zone}" ]]
+}
+
+# Offset of an IANA zone on a local clock. $1 zone $2 'YYYY:MM:DD HH:MM:SS' or 'YYYY-MM-DD HH:MM:SS'
+mfd_offset_for_zone() {
+  local zone="$1" clock="$2" iso raw
+  mfd_zone_file_ok "$zone" || return 1
+  iso="${clock//:/}"
+  if [[ "$clock" =~ ^([0-9]{4}):([0-9]{2}):([0-9]{2})[[:space:]]([0-9]{2}):([0-9]{2}):([0-9]{2})$ ]]; then
+    iso="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}"
+  elif [[ "$clock" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})[[:space:]]([0-9]{2}:[0-9]{2}:[0-9]{2})$ ]]; then
+    iso="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
+  else
+    return 1
+  fi
+  raw="$(TZ="$zone" date -d "$iso" +%z 2>/dev/null)" || return 1
+  mfd_norm_offset "$raw"
+}
+
+# Summer / winter note when that zone changes offset during the year.
+mfd_season_note() {
+  local zone="$1" clock="$2" year jan jul cur
+  mfd_zone_file_ok "$zone" || return 0
+  if [[ "$clock" =~ ^([0-9]{4}) ]]; then
+    year="${BASH_REMATCH[1]}"
+  else
+    return 0
+  fi
+  jan="$(mfd_offset_for_zone "$zone" "${year}:01:15 12:00:00" 2>/dev/null)" || return 0
+  jul="$(mfd_offset_for_zone "$zone" "${year}:07:15 12:00:00" 2>/dev/null)" || return 0
+  cur="$(mfd_offset_for_zone "$zone" "$clock" 2>/dev/null)" || return 0
+  if [[ "$jan" == "$jul" ]]; then
+    printf 'no daylight saving'
+    return 0
+  fi
+  if [[ "$cur" == "$jul" && "$jul" > "$jan" ]] || [[ "$cur" == "$jan" && "$jan" > "$jul" ]]; then
+    printf 'summer time'
+  else
+    printf 'winter time'
+  fi
+}
+
+mfd_computer_zone() {
+  local link=""
+  if [[ -n "${TZ:-}" ]] && mfd_zone_file_ok "$TZ"; then
+    printf '%s\n' "$TZ"
+    return 0
+  fi
+  if [[ -L /etc/localtime || -f /etc/localtime ]]; then
+    link="$(readlink -f /etc/localtime 2>/dev/null || true)"
+    if [[ "$link" == /usr/share/zoneinfo/* ]]; then
+      link="${link#/usr/share/zoneinfo/}"
+      if mfd_zone_file_ok "$link"; then
+        printf '%s\n' "$link"
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+
+# Filename clock with a real time (not a date-only 00:00:00 name).
+mfd_filename_clock() {
+  local base="${1##*/}" d t
+  if [[ "$base" =~ ^([0-9]{8})[_-]([0-9]{6}) ]]; then
+    d="${BASH_REMATCH[1]}"; t="${BASH_REMATCH[2]}"
+  elif [[ "$base" =~ ^(IMG|VID|PXL|DSC|MVI)_([0-9]{8})[_-]([0-9]{6}) ]]; then
+    d="${BASH_REMATCH[2]}"; t="${BASH_REMATCH[3]}"
+  elif [[ "$base" =~ ^[Nn][Oo]([0-9]{8})-([0-9]{6}) ]]; then
+    d="${BASH_REMATCH[1]}"; t="${BASH_REMATCH[2]}"
+  elif [[ "$base" =~ ^[Ee][Vv]([0-9]{8})-([0-9]{6}) ]]; then
+    d="${BASH_REMATCH[1]}"; t="${BASH_REMATCH[2]}"
+  elif [[ "$base" =~ ([0-9]{4})-([0-9]{2})-([0-9]{2})[[:space:]_-]([0-9]{2})[._-]([0-9]{2})[._-]([0-9]{2}) ]]; then
+    d="${BASH_REMATCH[1]}${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+    t="${BASH_REMATCH[4]}${BASH_REMATCH[5]}${BASH_REMATCH[6]}"
+  else
+    return 1
+  fi
+  [[ "$t" != "000000" ]] || return 1
+  printf '%s:%s:%s %s:%s:%s\n' "${d:0:4}" "${d:4:2}" "${d:6:2}" "${t:0:2}" "${t:2:2}" "${t:4:2}"
+}
+
+# Stored camera clock digits, without QuickTimeUTC conversion.
+mfd_raw_media_clock() {
+  local f="$1" exif line clock
+  exif="$(mfd_find_exiftool 2>/dev/null)" || return 1
+  while IFS= read -r line; do
+    line="$(printf '%s' "$line" | tr -d '\r')"
+    if [[ "$line" =~ ^([0-9]{4}):([0-9]{2}):([0-9]{2})[[:space:]]([0-9]{2}):([0-9]{2}):([0-9]{2}) ]]; then
+      clock="${BASH_REMATCH[1]}:${BASH_REMATCH[2]}:${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}"
+      [[ "$clock" != "0000:00:00 00:00:00" ]] || continue
+      printf '%s\n' "$clock"
+      return 0
+    fi
+  done < <("$exif" -api largefilesupport=1 -s3 -d '%Y:%m:%d %H:%M:%S' \
+    -DateTimeOriginal -CreateDate -CreationDate -- "$f" 2>/dev/null)
+  return 1
+}
+
+# Clock digits to keep beside the timezone.
+mfd_timezone_clock() {
+  local f="$1" clock
+  if [[ -n "${MFD_APPLIED_CLOCK[$f]:-}" ]]; then
+    printf '%s\n' "${MFD_APPLIED_CLOCK[$f]}"
+    return 0
+  fi
+  clock="$(mfd_filename_clock "$f" 2>/dev/null || true)"
+  if [[ -n "$clock" ]]; then
+    printf '%s\n' "$clock"
+    return 0
+  fi
+  mfd_raw_media_clock "$f"
+}
+
+# First embedded GPS point. Sets MFD_GPS_LAT MFD_GPS_LON.
+mfd_read_gps() {
+  local f="$1" exif line lat lon
+  MFD_GPS_LAT=""
+  MFD_GPS_LON=""
+  exif="$(mfd_find_exiftool 2>/dev/null)" || return 1
+  line="$("$exif" -api largefilesupport=1 -n -q -s3 -p '$GPSLatitude $GPSLongitude' -- "$f" 2>/dev/null | head -n 1 | tr -d '\r')"
+  if [[ ! "$line" =~ ^(-?[0-9]+(\.[0-9]+)?)[[:space:]]+(-?[0-9]+(\.[0-9]+)?)$ ]]; then
+    line="$("$exif" -api largefilesupport=1 -ee -n -q -p '$GPSLatitude $GPSLongitude' -- "$f" 2>/dev/null | head -n 1 | tr -d '\r')"
+  fi
+  if [[ "$line" =~ ^(-?[0-9]+(\.[0-9]+)?)[[:space:]]+(-?[0-9]+(\.[0-9]+)?)$ ]]; then
+    lat="${BASH_REMATCH[1]}"
+    lon="${BASH_REMATCH[3]}"
+    MFD_GPS_LAT="$lat"
+    MFD_GPS_LON="$lon"
+    return 0
+  fi
+  return 1
+}
+
+# Nearest zone.tab city, else a longitude hour. Prints IANA zone or empty.
+mfd_zone_from_gps() {
+  local lat="$1" lon="$2" zone=""
+  if command -v python3 >/dev/null 2>&1; then
+    zone="$(python3 - "$lat" "$lon" <<'PY'
+import math, re, sys
+lat = float(sys.argv[1])
+lon = float(sys.argv[2])
+best = None
+for path in ("/usr/share/zoneinfo/zone.tab", "/usr/share/zoneinfo/zone1970.tab"):
+    try:
+        fh = open(path, encoding="utf-8", errors="replace")
+    except OSError:
+        continue
+    for line in fh:
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) < 3:
+            continue
+        coord, zone = parts[1], parts[2]
+        m = re.match(r"([+-])(\d{2})(\d{2})(\d{2})?([+-])(\d{3})(\d{2})(\d{2})?$", coord)
+        if not m:
+            continue
+        zlat = int(m.group(2)) + int(m.group(3)) / 60.0 + int(m.group(4) or 0) / 3600.0
+        zlon = int(m.group(6)) + int(m.group(7)) / 60.0 + int(m.group(8) or 0) / 3600.0
+        if m.group(1) == "-":
+            zlat = -zlat
+        if m.group(5) == "-":
+            zlon = -zlon
+        dlat = math.radians(zlat - lat)
+        dlon = math.radians(zlon - lon)
+        a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(lat)) * math.cos(math.radians(zlat)) * math.sin(dlon / 2) ** 2
+        dist = 2 * math.asin(min(1.0, math.sqrt(a)))
+        if best is None or dist < best[0]:
+            best = (dist, zone)
+    fh.close()
+    break
+if best:
+    print(best[1])
+PY
+)" || zone=""
+  fi
+  zone="${zone//$'\r'/}"
+  if [[ -n "$zone" ]] && mfd_zone_file_ok "$zone"; then
+    printf '%s\n' "$zone"
+    return 0
+  fi
+  return 1
+}
+
+# Longitude-only offset when no zone table is available. No summer/winter.
+mfd_offset_from_longitude() {
+  local lon="$1" hour
+  hour="$(awk -v lon="$lon" 'BEGIN {
+    h = lon / 15
+    if (h >= 0) h = int(h + 0.5); else h = int(h - 0.5)
+    if (h > 14) h = 14
+    if (h < -12) h = -12
+    printf "%+03d:00", h
+  }')"
+  mfd_norm_offset "$hour"
+}
+
+# Guess zone and offset for one file. Sets MFD_GUESS_ZONE MFD_GUESS_OFFSET MFD_GUESS_HOW.
+mfd_guess_file_timezone() {
+  local f="$1" clock="$2" zone off
+  MFD_GUESS_ZONE=""
+  MFD_GUESS_OFFSET=""
+  MFD_GUESS_HOW=""
+  mfd_read_gps "$f" || return 1
+  if zone="$(mfd_zone_from_gps "$MFD_GPS_LAT" "$MFD_GPS_LON")"; then
+    off="$(mfd_offset_for_zone "$zone" "$clock" 2>/dev/null || true)"
+    if [[ -n "$off" ]]; then
+      MFD_GUESS_ZONE="$zone"
+      MFD_GUESS_OFFSET="$off"
+      MFD_GUESS_HOW="gps"
+      return 0
+    fi
+  fi
+  off="$(mfd_offset_from_longitude "$MFD_GPS_LON" 2>/dev/null || true)"
+  if [[ -n "$off" ]]; then
+    MFD_GUESS_ZONE=""
+    MFD_GUESS_OFFSET="$off"
+    MFD_GUESS_HOW="longitude"
+    return 0
+  fi
+  return 1
+}
+
+mfd_find_first_gps_guess() {
+  local f path clock i n=${#FILES[@]}
+  MFD_RUN_GPS_FILE=""
+  MFD_RUN_GPS_ZONE=""
+  MFD_RUN_GPS_OFFSET=""
+  MFD_RUN_GPS_CLOCK=""
+  MFD_RUN_GPS_LAT=""
+  MFD_RUN_GPS_LON=""
+  MFD_RUN_GPS_HOW=""
+  echo "$(mfd_ts) Looking for embedded GPS to guess the timezone…"
+  for (( i = 0; i < n; i++ )); do
+    f="${FILES[i]}"
+    path="$(mfd_timezone_path "$f" 2>/dev/null || true)"
+    [[ -n "$path" ]] || continue
+    mfd_gps_progress_line "$((i + 1))" "$n" "$path"
+    clock="$(mfd_timezone_clock "$path" 2>/dev/null || true)"
+    [[ -n "$clock" ]] || clock="$(date '+%Y:%m:%d %H:%M:%S')"
+    if mfd_guess_file_timezone "$path" "$clock"; then
+      mfd_progress_end
+      MFD_RUN_GPS_FILE="$path"
+      MFD_RUN_GPS_ZONE="$MFD_GUESS_ZONE"
+      MFD_RUN_GPS_OFFSET="$MFD_GUESS_OFFSET"
+      MFD_RUN_GPS_CLOCK="$clock"
+      MFD_RUN_GPS_LAT="$MFD_GPS_LAT"
+      MFD_RUN_GPS_LON="$MFD_GPS_LON"
+      MFD_RUN_GPS_HOW="$MFD_GUESS_HOW"
+      return 0
+    fi
+  done
+  mfd_progress_end
+  return 1
+}
+
+mfd_print_timezone_guess() {
+  local season="" zone_bit=""
+  if [[ -n "${MFD_RUN_GPS_ZONE:-}" ]]; then
+    season="$(mfd_season_note "$MFD_RUN_GPS_ZONE" "$MFD_RUN_GPS_CLOCK")"
+    zone_bit="$MFD_RUN_GPS_ZONE"
+    [[ -n "$season" ]] && zone_bit="${zone_bit}, ${season}"
+  elif [[ "${MFD_RUN_GPS_HOW:-}" == "longitude" ]]; then
+    zone_bit="longitude estimate, no summer/winter table"
+  fi
+  echo "  GPS in ${MFD_RUN_GPS_FILE##*/}: ${MFD_RUN_GPS_LAT}, ${MFD_RUN_GPS_LON}"
+  echo "  Guess on ${MFD_RUN_GPS_CLOCK}: ${MFD_RUN_GPS_OFFSET} (${zone_bit})"
+}
+
+# Ask once. Sets MFD_TZ_MODE to gps, computer, zone, fixed, or none.
+# Return 2 on quit.
+mfd_ask_timezone() {
+  local def choice typed off zone clock season comp_zone comp_off comp_iso
+  local -a menu_opts=()
+  MFD_TZ_MODE="none"
+  MFD_TZ_ZONE=""
+  MFD_TZ_OFFSET=""
+  clock=""
+  mfd_find_first_gps_guess || true
+
+  if (( DO_YES )) || (( ! script_is_run_interactively )); then
+    if [[ -n "${MFD_RUN_GPS_OFFSET:-}" ]]; then
+      MFD_TZ_MODE="gps"
+      echo "$(mfd_ts) Timezone: GPS guess${MFD_RUN_GPS_ZONE:+ ${MFD_RUN_GPS_ZONE}}; each file uses its own shooting date (no ask)."
+    else
+      echo "$(mfd_ts) Timezone: no embedded GPS; left unchanged."
+    fi
+    return 0
+  fi
+
+  echo
+  if declare -F script_print_question >/dev/null 2>&1; then
+    script_print_question "Timezone for the camera clock:"
+  else
+    echo "Timezone for the camera clock:"
+  fi
+  echo "  The clock time stays as it is. The zone is stored beside it."
+  if [[ -n "${MFD_RUN_GPS_OFFSET:-}" ]]; then
+    mfd_print_timezone_guess
+    def="y"
+  else
+    echo "  No embedded GPS found, so there is no GPS guess."
+    def="n"
+  fi
+  clock="${MFD_RUN_GPS_CLOCK:-}"
+  [[ -n "$clock" ]] || clock="$(date '+%Y:%m:%d %H:%M:%S')"
+  comp_zone="$(mfd_computer_zone 2>/dev/null || true)"
+  if [[ -n "$comp_zone" ]]; then
+    comp_off="$(mfd_offset_for_zone "$comp_zone" "$clock" 2>/dev/null || true)"
+    season="$(mfd_season_note "$comp_zone" "$clock")"
+    echo "  This computer on that date: ${comp_off:-?} ${comp_zone}${season:+, ${season}}"
+  else
+    comp_iso="$clock"
+    if [[ "$clock" =~ ^([0-9]{4}):([0-9]{2}):([0-9]{2})[[:space:]](.*)$ ]]; then
+      comp_iso="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}"
+    fi
+    comp_off="$(date -d "$comp_iso" +%z 2>/dev/null || date +%z)"
+    comp_off="$(mfd_norm_offset "$comp_off" 2>/dev/null || true)"
+    echo "  This computer on that date: ${comp_off:-?}"
+  fi
+  echo
+
+  if [[ -n "${MFD_RUN_GPS_OFFSET:-}" ]]; then
+    menu_opts+=("y|Write the GPS timezone (each file with GPS uses its own point and date)")
+  fi
+  menu_opts+=(
+    "c|Write this computer's timezone"
+    "t|Type a timezone or offset"
+    "n|Leave timezone unchanged"
+    "q|Quit"
+  )
+
+  while true; do
+    if declare -F script_arrow_menu >/dev/null 2>&1; then
+      mfd_arrow_menu "$def" "${menu_opts[@]}"
+    else
+      mfd_read_key "Timezone [$(mfd_keys "$def" y c t n q)]: " "$def"
+    fi
+    choice="$(mfd_choice "$REPLY")"
+    case "$choice" in
+      y)
+        if [[ -z "${MFD_RUN_GPS_OFFSET:-}" ]]; then
+          echo "$(mfd_ts) No GPS guess is available."
+          continue
+        fi
+        mfd_print_selected "Y = Write the GPS timezone"
+        MFD_TZ_MODE="gps"
+        return 0
+        ;;
+      c)
+        mfd_print_selected "c = Write this computer's timezone"
+        if [[ -n "$comp_zone" ]]; then
+          MFD_TZ_MODE="zone"
+          MFD_TZ_ZONE="$comp_zone"
+        elif [[ -n "$comp_off" ]]; then
+          MFD_TZ_MODE="fixed"
+          MFD_TZ_OFFSET="$comp_off"
+        else
+          echo "$(mfd_ts) Could not read this computer's timezone."
+          continue
+        fi
+        return 0
+        ;;
+      t)
+        mfd_print_selected "t = Type a timezone or offset"
+        printf '%s Timezone or offset (e.g. Asia/Muscat or +04:00): ' "$(mfd_ts)"
+        mfd_prompt_wait_begin
+        read -r typed || typed=""
+        mfd_prompt_wait_end
+        typed="${typed#"${typed%%[![:space:]]*}"}"
+        typed="${typed%"${typed##*[![:space:]]}"}"
+        if mfd_zone_file_ok "$typed"; then
+          MFD_TZ_MODE="zone"
+          MFD_TZ_ZONE="$typed"
+          off="$(mfd_offset_for_zone "$typed" "$clock" 2>/dev/null || true)"
+          echo "$(mfd_ts) Using ${typed}${off:+ (${off} on ${clock})}."
+          return 0
+        fi
+        off="$(mfd_norm_offset "$typed" 2>/dev/null || true)"
+        if [[ -n "$off" ]]; then
+          MFD_TZ_MODE="fixed"
+          MFD_TZ_OFFSET="$off"
+          echo "$(mfd_ts) Using offset ${off} for every file."
+          return 0
+        fi
+        echo "$(mfd_ts) Not a timezone name or offset: ${typed:-empty}"
+        ;;
+      n)
+        mfd_print_selected "n = Leave timezone unchanged"
+        MFD_TZ_MODE="none"
+        return 0
+        ;;
+      q)
+        mfd_print_selected "q = Quit"
+        return 2
+        ;;
+      *)
+        echo "$(mfd_ts) Choose one of the listed keys."
+        ;;
+    esac
+  done
+}
+
+# Offset and clock for one file under the chosen mode.
+# Sets MFD_FILE_TZ_OFFSET MFD_FILE_TZ_CLOCK MFD_FILE_TZ_ZONE.
+mfd_timezone_for_file() {
+  local f="$1" clock off zone
+  MFD_FILE_TZ_OFFSET=""
+  MFD_FILE_TZ_CLOCK=""
+  MFD_FILE_TZ_ZONE=""
+  clock="$(mfd_timezone_clock "$f" 2>/dev/null || true)"
+  [[ -n "$clock" ]] || return 1
+  MFD_FILE_TZ_CLOCK="$clock"
+  case "${MFD_TZ_MODE:-none}" in
+    gps)
+      if mfd_guess_file_timezone "$f" "$clock"; then
+        MFD_FILE_TZ_OFFSET="$MFD_GUESS_OFFSET"
+        MFD_FILE_TZ_ZONE="$MFD_GUESS_ZONE"
+        return 0
+      fi
+      if [[ -n "${MFD_RUN_GPS_OFFSET:-}" ]]; then
+        # No GPS on this file: keep the run guess, recomputed for this shooting date when the zone is known.
+        zone="${MFD_RUN_GPS_ZONE:-}"
+        if [[ -n "$zone" ]]; then
+          off="$(mfd_offset_for_zone "$zone" "$clock" 2>/dev/null || true)"
+        fi
+        [[ -n "${off:-}" ]] || off="$MFD_RUN_GPS_OFFSET"
+        MFD_FILE_TZ_OFFSET="$off"
+        MFD_FILE_TZ_ZONE="$zone"
+        return 0
+      fi
+      return 1
+      ;;
+    zone)
+      off="$(mfd_offset_for_zone "$MFD_TZ_ZONE" "$clock" 2>/dev/null || true)"
+      [[ -n "$off" ]] || return 1
+      MFD_FILE_TZ_OFFSET="$off"
+      MFD_FILE_TZ_ZONE="$MFD_TZ_ZONE"
+      return 0
+      ;;
+    fixed)
+      [[ -n "${MFD_TZ_OFFSET:-}" ]] || return 1
+      MFD_FILE_TZ_OFFSET="$MFD_TZ_OFFSET"
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+mfd_stored_timezone() {
+  local f="$1" exif raw
+  exif="$(mfd_find_exiftool 2>/dev/null)" || return 1
+  if mfd_is_picture_file "$f"; then
+    raw="$("$exif" -api largefilesupport=1 -s3 -OffsetTimeOriginal -- "$f" 2>/dev/null | head -n 1 | tr -d '\r')"
+  else
+    raw="$("$exif" -api largefilesupport=1 -s3 -Keys:CreationDate -- "$f" 2>/dev/null | head -n 1 | tr -d '\r')"
+  fi
+  printf '%s\n' "$raw"
+}
+
+mfd_write_one_timezone() {
+  local f="$1" clock="$2" off="$3" exif want have
+  exif="$(mfd_find_exiftool 2>/dev/null)" || return 1
+  if mfd_is_picture_file "$f"; then
+    want="$off"
+    MFD_CURRENT_WRITE_FILE="$f"
+    mfd_run_exiftool "$exif" -overwrite_original -P -api largefilesupport=1 \
+      -OffsetTimeOriginal="$off" -OffsetTime="$off" -OffsetTimeDigitized="$off" \
+      -- "$f" || true
+    MFD_CURRENT_WRITE_FILE=""
+    have="$(mfd_stored_timezone "$f")"
+    have="$(mfd_norm_offset "$have" 2>/dev/null || true)"
+    [[ "$have" == "$want" ]]
+    return $?
+  fi
+  want="${clock}${off}"
+  MFD_CURRENT_WRITE_FILE="$f"
+  mfd_run_exiftool "$exif" -overwrite_original -P -api largefilesupport=1 \
+    -Keys:CreationDate="$want" \
+    -- "$f" || true
+  MFD_CURRENT_WRITE_FILE=""
+  have="$(mfd_stored_timezone "$f")"
+  [[ "$have" == "$want" ]]
+}
+
+mfd_apply_timezones() {
+  local f path i n=${#FILES[@]} clock off stored stored_off stored_clock
+  TZ_WRITTEN=0
+  TZ_ALREADY=0
+  TZ_FAILED=0
+  [[ "${MFD_TZ_MODE:-none}" != "none" ]] || return 0
+  echo
+  mfd_rule
+  echo "$(mfd_ts) Timezone: writing the zone beside the camera clock (${n} file(s))."
+  echo "$(mfd_ts) Clock digits are not changed."
+  (( DRY_RUN )) && echo "$(mfd_ts) Dry run — timezone will not be written."
+  mfd_rule
+  for (( i = 0; i < n; i++ )); do
+    f="${FILES[i]}"
+    path="$(mfd_timezone_path "$f" 2>/dev/null || true)"
+    if [[ -z "$path" ]]; then
+      echo "$(mfd_ts) Timezone skipped (file missing): ${f##*/}" >&2
+      TZ_FAILED=$((TZ_FAILED + 1))
+      continue
+    fi
+    if ! mfd_timezone_for_file "$path"; then
+      echo "$(mfd_ts) Timezone skipped (no clock or no zone): ${path##*/}"
+      TZ_FAILED=$((TZ_FAILED + 1))
+      continue
+    fi
+    clock="$MFD_FILE_TZ_CLOCK"
+    off="$MFD_FILE_TZ_OFFSET"
+    stored="$(mfd_stored_timezone "$path")"
+    if mfd_is_picture_file "$path"; then
+      stored_off="$(mfd_norm_offset "$stored" 2>/dev/null || true)"
+      if [[ "$stored_off" == "$off" ]]; then
+        TZ_ALREADY=$((TZ_ALREADY + 1))
+        (( VERBOSE )) && echo "$(mfd_ts) Timezone already ${off}: ${path##*/}"
+        continue
+      fi
+    else
+      stored_clock=""
+      stored_off=""
+      if [[ "$stored" =~ ^([0-9]{4}:[0-9]{2}:[0-9]{2}[[:space:]][0-9]{2}:[0-9]{2}:[0-9]{2})([+-][0-9]{2}:[0-9]{2})$ ]]; then
+        stored_clock="${BASH_REMATCH[1]}"
+        stored_off="${BASH_REMATCH[2]}"
+      fi
+      if [[ "$stored_clock" == "$clock" && "$stored_off" == "$off" ]]; then
+        TZ_ALREADY=$((TZ_ALREADY + 1))
+        (( VERBOSE )) && echo "$(mfd_ts) Timezone already ${clock}${off}: ${path##*/}"
+        continue
+      fi
+    fi
+    if (( DRY_RUN )); then
+      echo "$(mfd_ts) DRY-RUN would store ${clock}${off}${MFD_FILE_TZ_ZONE:+ ${MFD_FILE_TZ_ZONE}}: ${path##*/}"
+      TZ_WRITTEN=$((TZ_WRITTEN + 1))
+      continue
+    fi
+    if mfd_write_one_timezone "$path" "$clock" "$off"; then
+      TZ_WRITTEN=$((TZ_WRITTEN + 1))
+      echo "$(mfd_ts) Timezone ${clock}${off}${MFD_FILE_TZ_ZONE:+ ${MFD_FILE_TZ_ZONE}}: ${path##*/}"
+    else
+      TZ_FAILED=$((TZ_FAILED + 1))
+      echo "$(mfd_ts) Could not store timezone on ${path##*/}" >&2
+    fi
+  done
+}
+
 # --- options ---
 DO_YES=0
 RECURSIVE=0
@@ -2024,6 +2701,14 @@ PLAN_BEFORE_MEDIA=()
 PLAN_OVERALL=()
 FILES=()
 POSITIONALS=()
+MFD_TZ_MODE="none"
+MFD_TZ_ZONE=""
+MFD_TZ_OFFSET=""
+TZ_WRITTEN=0
+TZ_ALREADY=0
+TZ_FAILED=0
+declare -A MFD_RENAMED_TO=()
+declare -A MFD_APPLIED_CLOCK=()
 
 . "${profile_location_dir:-$HOME}/bin/_script_header.sh"
 
@@ -2166,11 +2851,19 @@ mapfile -t FILES < <(printf '%s\n' "${FILES[@]}" | LC_ALL=C sort -u)
 SCANNED=${#FILES[@]}
 
 mfd_prescan_actionable
+
+if ! mfd_ask_timezone; then
+  echo "$(mfd_ts) Quit — timezone and dates left unchanged."
+  mfd_print_summary
+  exit 0
+fi
+
 mfd_ask_batch_size
 
 if (( ACTIONABLE_COUNT <= 0 )); then
   echo
-  echo "$(mfd_ts) Nothing needs a decision (${ALREADY_OK} already OK of ${SCANNED} scanned)."
+  echo "$(mfd_ts) Nothing needs a date decision (${ALREADY_OK} already OK of ${SCANNED} scanned)."
+  mfd_apply_timezones
   mfd_print_summary
   if (( SCANNED > 0 && ! VERBOSE )); then
     echo "$(mfd_ts) Re-run with --verbose to see each file check and why."
@@ -2240,6 +2933,12 @@ while (( file_i < ACTIONABLE_COUNT )); do
     echo "$(mfd_ts) Resuming decide at file $((file_i + 1)) of ${ACTIONABLE_COUNT}."
   fi
 done
+
+if (( quit_run )); then
+  echo "$(mfd_ts) Quit — timezone was not written."
+else
+  mfd_apply_timezones
+fi
 
 mfd_print_summary
 if (( SCANNED > 0 && MISMATCH == 0 && FIXED == 0 && ! VERBOSE )); then
